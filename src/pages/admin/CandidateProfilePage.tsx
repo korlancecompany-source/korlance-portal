@@ -1,0 +1,399 @@
+import React, { useMemo, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { ArrowLeft, FileText, Mail, ShieldCheck, UserCheck } from 'lucide-react';
+import { EmptyState } from '@/components/shared/EmptyState';
+import { PageHeader } from '@/components/shared/PageHeader';
+import { StatusBadge } from '@/components/shared/StatusBadge';
+import { usePortal } from '@/context/PortalContext';
+import { SelectionStatus } from '@/types/portal';
+import { formatDate, formatDateTime } from '@/utils/format';
+
+const STATUS_OPTIONS: SelectionStatus[] = [
+  'Registered',
+  'Assessment Scheduled',
+  'Round 1 In Progress',
+  'Round 1 Completed',
+  'Shortlisted',
+  'Selected for Round 2',
+  'Technical Interview Scheduled',
+  'HR Interview Scheduled',
+  'Final Selected',
+  'On Hold',
+  'Rejected',
+];
+
+export const CandidateProfilePage: React.FC = () => {
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  const { state, updateCandidateStatus, generateManualEmailPreview, addCandidateNote } =
+    usePortal();
+
+  const candidate = state.candidates.find((c) => c.id === id);
+  const student = candidate
+    ? state.students.find((s) => s.id === candidate.studentId)
+    : undefined;
+  const assignedHr = candidate
+    ? state.staffUsers.find((u) => u.id === candidate.assignedHrId)
+    : undefined;
+
+  const [selectedTemplateId, setSelectedTemplateId] = useState(
+    state.emailTemplates[4]?.id ?? state.emailTemplates[0]?.id ?? ''
+  );
+  const [noteInput, setNoteInput] = useState('');
+
+  const timeline = useMemo(
+    () =>
+      candidate ? state.activities.filter((a) => a.candidateId === candidate.id) : [],
+    [candidate, state.activities]
+  );
+
+  const evaluations = useMemo(
+    () =>
+      candidate ? state.evaluations.filter((e) => e.candidateId === candidate.id) : [],
+    [candidate, state.evaluations]
+  );
+
+  if (!candidate || !student) {
+    return (
+      <EmptyState
+        title="Candidate record not found"
+        description="The requested candidate ID does not exist in the current demonstration dataset."
+        action={
+          <button
+            type="button"
+            onClick={() => navigate('/admin/candidates')}
+            className="rounded-lg bg-[#7c3aed] px-4 py-2 text-xs font-bold text-white"
+          >
+            Return to Candidates
+          </button>
+        }
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={student.fullName}
+        subtitle={`${candidate.applicationId} · ${candidate.domain} · ${candidate.campaignName}`}
+        breadcrumbs={[
+          { label: 'Admin', to: '/admin/dashboard' },
+          { label: 'Candidates', to: '/admin/candidates' },
+          { label: candidate.applicationId },
+        ]}
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => navigate('/admin/candidates')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#ded5e9] bg-white px-3 py-2 text-xs font-bold text-[#514a59]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back
+            </button>
+            <button
+              type="button"
+              onClick={() => updateCandidateStatus(candidate.id, 'Selected for Round 2')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#7c3aed] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#671eb8]"
+            >
+              <UserCheck className="h-4 w-4" />
+              Select for Round 2
+            </button>
+          </>
+        }
+      />
+
+      {/* Top Decision Strip */}
+      <div className="flex flex-col gap-4 rounded-xl border border-[#eae6f0] bg-white p-5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-wrap items-center gap-3">
+          <StatusBadge label={candidate.selectionStatus} dot />
+          <StatusBadge label={`Round: ${candidate.currentRound}`} tone="neutral" />
+          <StatusBadge label={`Final: ${candidate.finalDecision}`} />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor="profile-status-select" className="text-xs font-bold text-[#514a59]">
+            Update Decision:
+          </label>
+          <select
+            id="profile-status-select"
+            value={candidate.selectionStatus}
+            onChange={(e) =>
+              updateCandidateStatus(candidate.id, e.target.value as SelectionStatus)
+            }
+            className="rounded-lg border border-[#ded5e9] bg-[#faf9fc] px-3 py-1.5 text-xs font-bold text-[#17131f]"
+          >
+            {STATUS_OPTIONS.map((opt) => (
+              <option key={opt} value={opt}>
+                {opt}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Main 3-Column Information Grid */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        {/* Personal Info */}
+        <section className="rounded-xl border border-[#eae6f0] bg-white p-5 space-y-3">
+          <h2 className="text-sm font-bold text-[#17131f] border-b border-[#eae6f0] pb-2">
+            Personal Information
+          </h2>
+          <dl className="space-y-2 text-xs">
+            <div className="flex justify-between gap-2">
+              <dt className="text-[#6f6878]">Full Name</dt>
+              <dd className="font-semibold text-[#17131f]">{student.fullName}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-[#6f6878]">Email</dt>
+              <dd className="font-semibold text-[#17131f]">{student.email}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-[#6f6878]">Phone</dt>
+              <dd className="font-semibold text-[#17131f]">{student.phone}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-[#6f6878]">College</dt>
+              <dd className="font-semibold text-[#17131f] text-right">{student.college}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-[#6f6878]">Degree &amp; Dept</dt>
+              <dd className="font-semibold text-[#17131f] text-right">
+                {student.degree} · {student.department}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-[#6f6878]">Academic / Grad Year</dt>
+              <dd className="font-semibold text-[#17131f]">
+                {student.academicYear} ({student.graduationYear})
+              </dd>
+            </div>
+            <div className="pt-1">
+              <dt className="text-[#6f6878] mb-1.5">Skills</dt>
+              <dd className="flex flex-wrap gap-1.5">
+                {student.skills.map((skill) => (
+                  <span
+                    key={skill}
+                    className="rounded-md border border-[#e2dce9] bg-[#faf7ff] px-2 py-0.5 text-[11px] font-semibold text-[#671eb8]"
+                  >
+                    {skill}
+                  </span>
+                ))}
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        {/* Application & Assessment Info */}
+        <section className="rounded-xl border border-[#eae6f0] bg-white p-5 space-y-4">
+          <div>
+            <h2 className="text-sm font-bold text-[#17131f] border-b border-[#eae6f0] pb-2">
+              Application Information
+            </h2>
+            <dl className="mt-3 space-y-2 text-xs">
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#6f6878]">Application ID</dt>
+                <dd className="font-mono font-bold text-[#671eb8]">{candidate.applicationId}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#6f6878]">Registration Date</dt>
+                <dd className="font-semibold">{formatDate(candidate.registrationDate)}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#6f6878]">Campaign</dt>
+                <dd className="font-semibold text-right">{candidate.campaignName}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#6f6878]">Assigned HR</dt>
+                <dd className="font-semibold">{assignedHr?.name ?? 'Unassigned'}</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div>
+            <h2 className="text-sm font-bold text-[#17131f] border-b border-[#eae6f0] pb-2">
+              Assessment &amp; Evaluation Summary
+            </h2>
+            <dl className="mt-3 space-y-2 text-xs">
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#6f6878]">Round 1 Score</dt>
+                <dd className="font-bold text-[#17131f]">
+                  {candidate.round1Score !== undefined
+                    ? `${candidate.round1Score} / ${candidate.round1MaxScore}`
+                    : 'Pending'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#6f6878]">Round 1 Completion</dt>
+                <dd>
+                  <StatusBadge label={candidate.assessmentStatus} />
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#6f6878]">Round 2 Status</dt>
+                <dd>
+                  <StatusBadge label={candidate.round2Status} />
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#6f6878]">Technical Evaluation</dt>
+                <dd>
+                  <StatusBadge label={candidate.technicalEvaluationStatus} />
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-[#6f6878]">HR Evaluation</dt>
+                <dd>
+                  <StatusBadge label={candidate.hrEvaluationStatus} />
+                </dd>
+              </div>
+            </dl>
+          </div>
+        </section>
+
+        {/* Documents & Quick Email Preview */}
+        <section className="space-y-6">
+          <div className="rounded-xl border border-[#eae6f0] bg-white p-5 space-y-3">
+            <h2 className="text-sm font-bold text-[#17131f] border-b border-[#eae6f0] pb-2">
+              Documents &amp; Evidence
+            </h2>
+            <div className="space-y-2.5">
+              {candidate.documents.map((doc) => (
+                <div
+                  key={doc.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[#eae6f0] bg-[#faf9fc] p-3"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileText className="h-4 w-4 shrink-0 text-[#7c3aed]" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#17131f] truncate">{doc.name}</p>
+                      <p className="text-[11px] text-[#6f6878]">
+                        {doc.type} · {doc.sizeLabel}
+                      </p>
+                    </div>
+                  </div>
+                  <StatusBadge label={doc.verificationStatus} />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[#eae6f0] bg-white p-5 space-y-3">
+            <h2 className="text-sm font-bold text-[#17131f] flex items-center gap-2">
+              <Mail className="h-4 w-4 text-[#7c3aed]" />
+              Generate Email Preview (Demo Mode)
+            </h2>
+            <select
+              aria-label="Select email template"
+              value={selectedTemplateId}
+              onChange={(e) => setSelectedTemplateId(e.target.value)}
+              className="w-full rounded-lg border border-[#ded5e9] bg-white px-3 py-2 text-xs font-semibold"
+            >
+              {state.emailTemplates.map((tpl) => (
+                <option key={tpl.id} value={tpl.id}>
+                  {tpl.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => generateManualEmailPreview(candidate.id, selectedTemplateId)}
+              className="w-full rounded-lg bg-[#130a24] px-3 py-2 text-xs font-bold text-white hover:bg-[#241640]"
+            >
+              Preview &amp; Log Email (Not Sent)
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* Activity Timeline + Evaluations + Notes */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-[#eae6f0] bg-white p-5">
+          <h2 className="text-sm font-bold text-[#17131f] mb-4">Activity Timeline</h2>
+          {timeline.length === 0 ? (
+            <p className="text-xs text-[#6f6878]">No recorded events yet.</p>
+          ) : (
+            <div className="space-y-4">
+              {timeline.map((act) => (
+                <div key={act.id} className="border-l-2 border-[#c4b5fd] pl-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold text-[#17131f]">{act.title}</p>
+                    <StatusBadge label={act.category} />
+                  </div>
+                  <p className="mt-1 text-xs text-[#514a59]">{act.description}</p>
+                  <p className="mt-1 text-[11px] text-[#81798a]">
+                    {act.actor} · {formatDateTime(act.timestamp)}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="rounded-xl border border-[#eae6f0] bg-white p-5 space-y-5">
+          <div>
+            <h2 className="text-sm font-bold text-[#17131f] mb-3 flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-[#7c3aed]" />
+              Interview Scorecards ({evaluations.length})
+            </h2>
+            {evaluations.length === 0 ? (
+              <p className="text-xs text-[#6f6878]">
+                No interview scorecards submitted for this candidate yet.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {evaluations.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="rounded-lg border border-[#eae6f0] bg-[#faf9fc] p-3.5 text-xs space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[#17131f]">{ev.round}</span>
+                      <StatusBadge label={ev.recommendation} />
+                    </div>
+                    <p className="text-[#514a59]">
+                      Average Score: <strong>{ev.averageScore}/10</strong> · By {ev.evaluatorName}
+                    </p>
+                    <p className="text-[#514a59] italic">"{ev.remarks}"</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="border-t border-[#eae6f0] pt-4 space-y-2">
+            <h3 className="text-xs font-bold text-[#17131f]">Internal Reviewer Notes</h3>
+            <div className="flex gap-2">
+              <input
+                value={noteInput}
+                onChange={(e) => setNoteInput(e.target.value)}
+                placeholder="Add observation..."
+                className="flex-1 rounded-lg border border-[#ded5e9] px-3 py-1.5 text-xs"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!noteInput.trim()) return;
+                  addCandidateNote(candidate.id, noteInput);
+                  setNoteInput('');
+                }}
+                className="rounded-lg bg-[#7c3aed] px-3 py-1.5 text-xs font-bold text-white"
+              >
+                Add Note
+              </button>
+            </div>
+            <ul className="space-y-1.5">
+              {candidate.notes.map((n, i) => (
+                <li
+                  key={i}
+                  className="rounded-lg border border-[#eae6f0] bg-[#faf9fc] px-3 py-2 text-xs text-[#514a59]"
+                >
+                  {n}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};

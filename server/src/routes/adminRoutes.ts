@@ -1,0 +1,593 @@
+import { Router } from 'express';
+import { db, purgeAllStudentData } from '../db.js';
+import { getSettingsObject, resolveCourseRow } from '../helpers.js';
+import { dispatchCompanyMail, verifySmtpConnection } from '../mailer.js';
+import {
+  mapAssessment,
+  mapCampaign,
+  mapCourse,
+  mapQuestion,
+  mapSmtpAccountPublic,
+  mapStaffUser,
+} from '../mappers.js';
+import { AuthenticatedRequest, requireAuth, requireStaff } from '../middleware.js';
+import { encryptSecret, hashPassword, makeId } from '../security.js';
+
+type Row = Record<string, unknown>;
+
+export const adminRouter = Router();
+adminRouter.use(requireAuth);
+
+// 1. Staff / Admin & HR Credentials CRUD (Admin Only)
+adminRouter.post('/admin/staff', requireStaff(['admin']), (req: AuthenticatedRequest, res) => {
+  const name = String(req.body?.name || '').trim();
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  const role = req.body?.role === 'admin' ? 'admin' : 'hr';
+  const title = String(req.body?.title || (role === 'admin' ? 'Portal Admin' : 'HR Coordinator'));
+  const department = String(req.body?.department || 'Talent & Operations');
+  const location = req.body?.location === 'Bengaluru' ? 'Bengaluru' : 'Hyderabad';
+
+  if (!name || !email || password.length < 6) {
+    res.status(400).json({ error: 'Name, valid email ID, and password (min 6 chars) required.' });
+    return;
+  }
+
+  const existing = db.prepare('SELECT id FROM staff_users WHERE LOWER(email) = ?').get(email);
+  if (existing) {
+    res.status(409).json({ error: 'A staff login already exists with this email ID.' });
+    return;
+  }
+
+  const id = makeId('usr');
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO staff_users (id, name, email, password_hash, role, title, department, location, status, last_active_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?)`
+  ).run(id, name, email, hashPassword(password), role, title, department, location, now, now);
+
+  const row = db.prepare('SELECT * FROM staff_users WHERE id = ?').get(id) as Row;
+  res.status(201).json({ staff: mapStaffUser(row) });
+});
+
+adminRouter.patch('/admin/staff/:id', requireStaff(['admin']), (req, res) => {
+  const { id } = req.params;
+  const row = db.prepare('SELECT * FROM staff_users WHERE id = ?').get(id) as Row | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Staff user not found.' });
+    return;
+  }
+
+  const nextName = req.body?.name ? String(req.body.name).trim() : String(row.name);
+  const nextRole =
+    req.body?.role === 'admin' || req.body?.role === 'hr' ? req.body.role : String(row.role);
+  const nextStatus =
+    req.body?.status === 'Active' || req.body?.status === 'Inactive'
+      ? req.body.status
+      : String(row.status);
+  const nextTitle = req.body?.title ? String(req.body.title).trim() : String(row.title);
+  const nextPasswordHash =
+    typeof req.body?.password === 'string' && req.body.password.length >= 6
+      ? hashPassword(req.body.password)
+      : String(row.password_hash);
+
+  db.prepare(
+    `UPDATE staff_users SET name = ?, role = ?, status = ?, title = ?, password_hash = ? WHERE id = ?`
+  ).run(nextName, nextRole, nextStatus, nextTitle, nextPasswordHash, id);
+
+  const updated = db.prepare('SELECT * FROM staff_users WHERE id = ?').get(id) as Row;
+  res.json({ staff: mapStaffUser(updated) });
+});
+
+adminRouter.post('/admin/students/purge-demo', requireStaff(['admin']), (_req, res) => {
+  purgeAllStudentData();
+  res.json({ ok: true, message: 'All student/candidate/attempt/interview logs cleared cleanly.' });
+});
+
+// 2. Multi-Sender Company SMTP Accounts & Passkey Vault (Admin & HR)
+adminRouter.get('/smtp', requireStaff(['admin', 'hr']), (_req, res) => {
+  const rows = db
+    .prepare('SELECT * FROM smtp_accounts ORDER BY is_default DESC, created_at ASC')
+    .all() as Row[];
+  res.json({ accounts: rows.map(mapSmtpAccountPublic) });
+});
+
+adminRouter.post('/smtp', requireStaff(['admin', 'hr']), (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const label = String(req.body?.label || 'KORLANCE Mail Desk').trim();
+  const host = String(req.body?.host || 'smtp.gmail.com').trim();
+  const port = Number(req.body?.port || 465);
+  const secure = req.body?.secure !== false;
+  const authUser = String(req.body?.authUser || email).trim();
+  const passkeyRaw = typeof req.body?.passkey === 'string' ? req.body.passkey.trim() : '';
+  const isDefault = Boolean(req.body?.isDefault);
+
+  if (!email || !email.includes('@')) {
+    res.status(400).json({ error: 'Valid company sender email ID required.' });
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const existing = db
+    .prepare('SELECT * FROM smtp_accounts WHERE LOWER(email) = ?')
+    .get(email) as Row | undefined;
+
+  if (isDefault) {
+    db.prepare('UPDATE smtp_accounts SET is_default = 0').run();
+  }
+
+  if (existing) {
+    const encryptedPass = passkeyRaw ? encryptSecret(passkeyRaw) : String(existing.encrypted_passkey);
+    const nextStatus = encryptedPass ? 'Configured' : 'Needs Passkey';
+    db.prepare(
+      `UPDATE smtp_accounts SET label = ?, host = ?, port = ?, secure = ?, auth_user = ?, encrypted_passkey = ?, is_default = ?, status = ? WHERE id = ?`
+    ).run(
+      label,
+      host,
+      port,
+      secure ? 1 : 0,
+      authUser,
+      encryptedPass,
+      isDefault ? 1 : Number(existing.is_default),
+      nextStatus,
+      String(existing.id)
+    );
+    const updated = db.prepare('SELECT * FROM smtp_accounts WHERE id = ?').get(String(existing.id)) as Row;
+    res.json({ account: mapSmtpAccountPublic(updated) });
+    return;
+  }
+
+  const id = makeId('smtp');
+  const encryptedPass = passkeyRaw ? encryptSecret(passkeyRaw) : '';
+  db.prepare(
+    `INSERT INTO smtp_accounts (id, label, email, host, port, secure, auth_user, encrypted_passkey, is_default, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    label,
+    email,
+    host,
+    port,
+    secure ? 1 : 0,
+    authUser,
+    encryptedPass,
+    isDefault ? 1 : 0,
+    encryptedPass ? 'Configured' : 'Needs Passkey',
+    now
+  );
+
+  const created = db.prepare('SELECT * FROM smtp_accounts WHERE id = ?').get(id) as Row;
+  res.status(201).json({ account: mapSmtpAccountPublic(created) });
+});
+
+adminRouter.post('/smtp/:id/verify', requireStaff(['admin', 'hr']), async (req, res) => {
+  const result = await verifySmtpConnection(String(req.params.id));
+  const row = db
+    .prepare('SELECT * FROM smtp_accounts WHERE id = ?')
+    .get(String(req.params.id)) as Row | undefined;
+  res.json({
+    ...result,
+    account: row ? mapSmtpAccountPublic(row) : undefined,
+  });
+});
+
+adminRouter.post('/smtp/:id/test-send', requireStaff(['admin', 'hr']), async (req, res) => {
+  const row = db
+    .prepare('SELECT * FROM smtp_accounts WHERE id = ?')
+    .get(String(req.params.id)) as Row | undefined;
+  const to = String(req.body?.to || '').trim();
+  if (!row || !to) {
+    res.status(400).json({ error: 'Valid SMTP account and test recipient email required.' });
+    return;
+  }
+  const outcome = await dispatchCompanyMail({
+    senderEmail: String(row.email),
+    to,
+    subject: 'KORLANCE Portal SMTP Verification Test',
+    text: `Hello,\n\nThis test confirms live SMTP mail sending from ${String(row.email)} inside the KORLANCE Assessment & Recruitment Portal.\n\nBuild today. Lead tomorrow.`,
+  });
+  res.json(outcome);
+});
+
+adminRouter.delete('/smtp/:id', requireStaff(['admin', 'hr']), (req, res) => {
+  const cnt = (db.prepare('SELECT COUNT(*) AS c FROM smtp_accounts').get() as { c: number }).c;
+  if (cnt <= 1) {
+    res.status(400).json({ error: 'At least one company sender mail ID must remain.' });
+    return;
+  }
+  db.prepare('DELETE FROM smtp_accounts WHERE id = ?').run(String(req.params.id));
+  res.json({ ok: true });
+});
+
+// 3. Courses Management (Admin Only Mutate)
+adminRouter.post('/courses/:id/toggle-programming', requireStaff(['admin']), (req, res) => {
+  const id = String(req.params.id);
+  const row = db.prepare('SELECT * FROM courses WHERE id = ?').get(id) as Row | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Course not found.' });
+    return;
+  }
+
+  const nextProg = !Boolean(row.programming_enabled);
+  const qnaCount = nextProg ? 20 : 30;
+  const qnaMax = nextProg ? 20 : 40;
+  const codingCount = nextProg ? 1 : 0;
+  const codingMax = nextProg ? 20 : 0;
+  const now = new Date().toISOString();
+
+  db.prepare(
+    `UPDATE courses SET programming_enabled = ?, qna_count = ?, qna_max_marks = ?, coding_count = ?, coding_max_marks = ?, updated_at = ? WHERE id = ?`
+  ).run(nextProg ? 1 : 0, qnaCount, qnaMax, codingCount, codingMax, now, id);
+
+  const coreIds = (
+    db.prepare("SELECT id FROM questions WHERE id LIKE 'q-core-%' ORDER BY id ASC").all() as { id: string }[]
+  ).map((q) => q.id);
+  const extIds = (
+    db.prepare("SELECT id FROM questions WHERE id LIKE 'q-ext-%' ORDER BY id ASC").all() as { id: string }[]
+  ).map((q) => q.id);
+  const codingId = id === 'crs-02' || id === 'crs-04' ? 'q-code-twosum' : 'q-code-dedup';
+  const nextQuestionIds = nextProg ? [...coreIds, codingId] : [...coreIds, ...extIds];
+
+  const allAssessments = db.prepare('SELECT * FROM assessments').all() as Row[];
+  for (const asm of allAssessments) {
+    const matched = resolveCourseRow(String(asm.domain));
+    if (matched?.id === id) {
+      db.prepare(
+        `UPDATE assessments SET total_questions = ?, total_marks = 50, question_ids_json = ?, description = ? WHERE id = ?`
+      ).run(
+        nextQuestionIds.length,
+        JSON.stringify(nextQuestionIds),
+        nextProg
+          ? `Round 1 Screening for ${String(row.name)}: 20 QnA (20 marks) + 1 Multi-Language Coding (20 marks) + 10 Behaviour = 50 Total Marks.`
+          : `Round 1 MCQ Assessment for ${String(row.name)}: 30 QnA (40 marks) + 10 Behaviour = 50 Total Marks.`,
+        String(asm.id)
+      );
+    }
+  }
+
+  const updated = db.prepare('SELECT * FROM courses WHERE id = ?').get(id) as Row;
+  res.json({ course: mapCourse(updated) });
+});
+
+adminRouter.post('/courses/upsert', requireStaff(['admin']), (req, res) => {
+  const id = req.body?.id ? String(req.body.id) : makeId('crs');
+  const name = String(req.body?.name || '').trim();
+  const category = req.body?.category === 'Non-IT' ? 'Non-IT' : 'IT';
+  const programmingEnabled = Boolean(req.body?.programmingEnabled);
+  const durationMinutes = Number(req.body?.durationMinutes || (programmingEnabled ? 45 : 40));
+  const active = req.body?.active !== false;
+  const now = new Date().toISOString();
+
+  if (!name) {
+    res.status(400).json({ error: 'Course name is required.' });
+    return;
+  }
+
+  const qnaCount = programmingEnabled ? 20 : 30;
+  const qnaMax = programmingEnabled ? 20 : 40;
+  const codingCount = programmingEnabled ? 1 : 0;
+  const codingMax = programmingEnabled ? 20 : 0;
+
+  const existing = db.prepare('SELECT * FROM courses WHERE id = ?').get(id) as Row | undefined;
+  if (existing) {
+    db.prepare(
+      `UPDATE courses SET name = ?, category = ?, programming_enabled = ?, qna_count = ?, qna_max_marks = ?, coding_count = ?, coding_max_marks = ?, duration_minutes = ?, active = ?, updated_at = ? WHERE id = ?`
+    ).run(
+      name,
+      category,
+      programmingEnabled ? 1 : 0,
+      qnaCount,
+      qnaMax,
+      codingCount,
+      codingMax,
+      durationMinutes,
+      active ? 1 : 0,
+      now,
+      id
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO courses (id, name, category, programming_enabled, qna_count, qna_max_marks, coding_count, coding_max_marks, behaviour_max_marks, total_max_marks, duration_minutes, active, aliases_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 10, 50, ?, ?, '[]', ?)`
+    ).run(
+      id,
+      name,
+      category,
+      programmingEnabled ? 1 : 0,
+      qnaCount,
+      qnaMax,
+      codingCount,
+      codingMax,
+      durationMinutes,
+      active ? 1 : 0,
+      now
+    );
+
+    const coreIds = (
+      db.prepare("SELECT id FROM questions WHERE id LIKE 'q-core-%' ORDER BY id ASC").all() as { id: string }[]
+    ).map((q) => q.id);
+    const extIds = (
+      db.prepare("SELECT id FROM questions WHERE id LIKE 'q-ext-%' ORDER BY id ASC").all() as { id: string }[]
+    ).map((q) => q.id);
+    const qIds = programmingEnabled ? [...coreIds, 'q-code-dedup'] : [...coreIds, ...extIds];
+
+    db.prepare(
+      `INSERT INTO assessments (id, title, description, campaign_id, domain, round, duration_minutes, start_date, end_date, total_questions, total_marks, pass_percentage, negative_marking, negative_mark_value, randomize_questions, randomize_options, allow_question_navigation, review_before_submit, require_fullscreen, require_camera, require_microphone, instructions_json, question_ids_json, status)
+       VALUES (?, ?, ?, 'cmp-01', ?, 'Round 1 Assessment', ?, '2026-12-08', '2027-06-30', ?, 50, 60, 0, 0, 1, 1, 1, 1, 1, 1, 0, ?, ?, 'Active')`
+    ).run(
+      `asm-${id}`,
+      `${name} – Round 1 Assessment`,
+      programmingEnabled
+        ? `Round 1 Screening for ${name}: 20 QnA + 1 Multi-Language Coding = 50 Marks.`
+        : `Round 1 MCQ Assessment for ${name}: 30 QnA = 50 Marks.`,
+      name,
+      durationMinutes,
+      qIds.length,
+      JSON.stringify([
+        'Mandatory camera access & agreement required.',
+        'Full-screen lock active (>3 exits auto-submits).',
+        'Copy, paste, and right-click blocked.',
+      ]),
+      JSON.stringify(qIds)
+    );
+  }
+
+  const row = db.prepare('SELECT * FROM courses WHERE id = ?').get(id) as Row;
+  res.json({ course: mapCourse(row) });
+});
+
+function savePlatformSettingsPatch(body: Record<string, unknown>) {
+  const row = db.prepare('SELECT data_json FROM platform_settings WHERE id = 1').get() as
+    | { data_json: string }
+    | undefined;
+  const rawCurrent = row ? (JSON.parse(row.data_json) as Record<string, unknown>) : {};
+  const { resendApiKey, hasResendKey: _ignored, ...rest } = body;
+  const nextRaw: Record<string, unknown> = { ...rawCurrent, ...rest };
+  if (typeof resendApiKey === 'string' && resendApiKey.trim()) {
+    nextRaw.encryptedResendApiKey = encryptSecret(resendApiKey.trim());
+  }
+  db.prepare('INSERT OR REPLACE INTO platform_settings (id, data_json) VALUES (1, ?)').run(
+    JSON.stringify(nextRaw)
+  );
+  return getSettingsObject();
+}
+
+// 4. Platform Settings, Campaigns, Assessments, Questions CRUD
+adminRouter.put('/settings', requireStaff(['admin']), (req, res) => {
+  res.json({ settings: savePlatformSettingsPatch((req.body || {}) as Record<string, unknown>) });
+});
+
+adminRouter.patch('/settings', requireStaff(['admin']), (req, res) => {
+  res.json({ settings: savePlatformSettingsPatch((req.body || {}) as Record<string, unknown>) });
+});
+
+adminRouter.post('/mail-gateway', requireStaff(['admin', 'hr']), (req, res) => {
+  const mode =
+    req.body?.emailTransportMode === 'apps_script' || req.body?.emailTransportMode === 'resend'
+      ? req.body.emailTransportMode
+      : 'smtp';
+  const patch: Record<string, unknown> = {
+    emailTransportMode: mode,
+  };
+  if (typeof req.body?.appsScriptWebhookUrl === 'string') {
+    patch.appsScriptWebhookUrl = req.body.appsScriptWebhookUrl.trim();
+  }
+  if (typeof req.body?.resendFromEmail === 'string' && req.body.resendFromEmail.trim()) {
+    patch.resendFromEmail = req.body.resendFromEmail.trim();
+  }
+  if (typeof req.body?.resendApiKey === 'string' && req.body.resendApiKey.trim()) {
+    patch.resendApiKey = req.body.resendApiKey.trim();
+  }
+  res.json({ settings: savePlatformSettingsPatch(patch) });
+});
+
+adminRouter.post('/mail-gateway/test', requireStaff(['admin', 'hr']), async (req, res) => {
+  const to = String(req.body?.to || '').trim();
+  if (!to || !to.includes('@')) {
+    res.status(400).json({ error: 'Valid test recipient email required.' });
+    return;
+  }
+  const outcome = await dispatchCompanyMail({
+    senderEmail: req.body?.senderEmail ? String(req.body.senderEmail) : undefined,
+    to,
+    subject: 'KORLANCE Portal Non-SMTP Mail Gateway Test',
+    text: 'Hello,\n\nThis test confirms automated mail delivery from the KORLANCE Assessment & Recruitment Portal.\n\nBuild today. Lead tomorrow.',
+  });
+  res.json(outcome);
+});
+
+adminRouter.post('/campaigns', requireStaff(['admin', 'hr']), (req, res) => {
+  const c = req.body;
+  const id = makeId('cmp');
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO campaigns (id, reference_id, name, description, department, domain, registration_start, registration_end, status, created_at, eligibility_json, rounds_json, communication_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    c.referenceId,
+    c.name,
+    c.description || '',
+    c.department || '',
+    c.domain,
+    c.registrationStart,
+    c.registrationEnd,
+    c.status || 'Active',
+    now,
+    JSON.stringify(c.eligibility || {}),
+    JSON.stringify(c.rounds || []),
+    JSON.stringify(c.communication || {})
+  );
+  const row = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(id) as Row;
+  res.status(201).json({ campaign: mapCampaign(row) });
+});
+
+adminRouter.patch('/campaigns/:id/status', requireStaff(['admin', 'hr']), (req, res) => {
+  db.prepare('UPDATE campaigns SET status = ? WHERE id = ?').run(
+    String(req.body?.status || 'Active'),
+    String(req.params.id)
+  );
+  res.json({ ok: true });
+});
+
+adminRouter.post('/assessments', requireStaff(['admin', 'hr']), (req, res) => {
+  const a = req.body;
+  const id = makeId('asm');
+  db.prepare(
+    `INSERT INTO assessments (id, title, description, campaign_id, domain, round, duration_minutes, start_date, end_date, total_questions, total_marks, pass_percentage, negative_marking, negative_mark_value, randomize_questions, randomize_options, allow_question_navigation, review_before_submit, require_fullscreen, require_camera, require_microphone, instructions_json, question_ids_json, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    a.title,
+    a.description || '',
+    a.campaignId || 'cmp-01',
+    a.domain,
+    a.round || 'Round 1 Assessment',
+    Number(a.durationMinutes || 45),
+    a.startDate || '2026-12-08',
+    a.endDate || '2027-06-30',
+    Number(a.totalQuestions || (a.questionIds?.length ?? 21)),
+    Number(a.totalMarks || 50),
+    Number(a.passPercentage || 60),
+    a.negativeMarking ? 1 : 0,
+    Number(a.negativeMarkValue || 0),
+    a.randomizeQuestions ? 1 : 0,
+    a.randomizeOptions ? 1 : 0,
+    a.allowQuestionNavigation !== false ? 1 : 0,
+    a.reviewBeforeSubmit !== false ? 1 : 0,
+    a.requireFullscreen !== false ? 1 : 0,
+    a.requireCamera !== false ? 1 : 0,
+    a.requireMicrophone ? 1 : 0,
+    JSON.stringify(a.instructions || []),
+    JSON.stringify(a.questionIds || []),
+    a.status || 'Active'
+  );
+  const row = db.prepare('SELECT * FROM assessments WHERE id = ?').get(id) as Row;
+  res.status(201).json({ assessment: mapAssessment(row) });
+});
+
+adminRouter.put('/assessments/:id', requireStaff(['admin', 'hr']), (req, res) => {
+  const a = req.body;
+  db.prepare(
+    `UPDATE assessments SET title = ?, description = ?, campaign_id = ?, domain = ?, round = ?, duration_minutes = ?, start_date = ?, end_date = ?, total_questions = ?, total_marks = ?, pass_percentage = ?, negative_marking = ?, negative_mark_value = ?, randomize_questions = ?, randomize_options = ?, allow_question_navigation = ?, review_before_submit = ?, require_fullscreen = ?, require_camera = ?, require_microphone = ?, instructions_json = ?, question_ids_json = ?, status = ? WHERE id = ?`
+  ).run(
+    a.title,
+    a.description || '',
+    a.campaignId,
+    a.domain,
+    a.round,
+    Number(a.durationMinutes),
+    a.startDate,
+    a.endDate,
+    Number(a.totalQuestions),
+    Number(a.totalMarks),
+    Number(a.passPercentage),
+    a.negativeMarking ? 1 : 0,
+    Number(a.negativeMarkValue || 0),
+    a.randomizeQuestions ? 1 : 0,
+    a.randomizeOptions ? 1 : 0,
+    a.allowQuestionNavigation ? 1 : 0,
+    a.reviewBeforeSubmit ? 1 : 0,
+    a.requireFullscreen ? 1 : 0,
+    a.requireCamera ? 1 : 0,
+    a.requireMicrophone ? 1 : 0,
+    JSON.stringify(a.instructions || []),
+    JSON.stringify(a.questionIds || []),
+    a.status,
+    String(req.params.id)
+  );
+  const row = db.prepare('SELECT * FROM assessments WHERE id = ?').get(String(req.params.id)) as Row;
+  res.json({ assessment: mapAssessment(row) });
+});
+
+adminRouter.post('/questions/upsert', requireStaff(['admin', 'hr']), (req, res) => {
+  const q = req.body;
+  const id = q.id ? String(q.id) : makeId('q');
+  const now = new Date().toISOString();
+  const exists = db.prepare('SELECT id FROM questions WHERE id = ?').get(id);
+  if (exists) {
+    db.prepare(
+      `UPDATE questions SET type = ?, prompt = ?, domain = ?, topic = ?, difficulty = ?, marks = ?, options_json = ?, correct_answer_json = ?, explanation = ?, starter_code = ? WHERE id = ?`
+    ).run(
+      q.type,
+      q.prompt,
+      q.domain,
+      q.topic || '',
+      q.difficulty || 'Medium',
+      Number(q.marks || 1),
+      q.options ? JSON.stringify(q.options) : null,
+      JSON.stringify(q.correctAnswer ?? ''),
+      q.explanation || '',
+      q.starterCode || null,
+      id
+    );
+  } else {
+    db.prepare(
+      `INSERT INTO questions (id, type, prompt, domain, topic, difficulty, marks, options_json, correct_answer_json, explanation, starter_code, coding_languages_json, starter_code_by_lang_json, test_cases_json, sample_input, sample_output, constraints_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      q.type,
+      q.prompt,
+      q.domain,
+      q.topic || '',
+      q.difficulty || 'Medium',
+      Number(q.marks || 1),
+      q.options ? JSON.stringify(q.options) : null,
+      JSON.stringify(q.correctAnswer ?? ''),
+      q.explanation || '',
+      q.starterCode || null,
+      q.codingLanguages ? JSON.stringify(q.codingLanguages) : null,
+      q.starterCodeByLanguage ? JSON.stringify(q.starterCodeByLanguage) : null,
+      q.testCases ? JSON.stringify(q.testCases) : null,
+      q.sampleInput || null,
+      q.sampleOutput || null,
+      q.constraints ? JSON.stringify(q.constraints) : null,
+      now
+    );
+  }
+  const row = db.prepare('SELECT * FROM questions WHERE id = ?').get(id) as Row;
+  res.json({ question: mapQuestion(row, false) });
+});
+
+adminRouter.delete('/questions/:id', requireStaff(['admin', 'hr']), (req, res) => {
+  db.prepare('DELETE FROM questions WHERE id = ?').run(String(req.params.id));
+  res.json({ ok: true });
+});
+
+adminRouter.post('/questions/:id/duplicate', requireStaff(['admin', 'hr']), (req, res) => {
+  const row = db.prepare('SELECT * FROM questions WHERE id = ?').get(String(req.params.id)) as
+    | Row
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Question not found.' });
+    return;
+  }
+  const newId = makeId('q');
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO questions (id, type, prompt, domain, topic, difficulty, marks, options_json, correct_answer_json, explanation, starter_code, coding_languages_json, starter_code_by_lang_json, test_cases_json, sample_input, sample_output, constraints_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    newId,
+    String(row.type),
+    `${String(row.prompt)} (Copy)`,
+    String(row.domain),
+    String(row.topic || ''),
+    String(row.difficulty || 'Medium'),
+    Number(row.marks || 1),
+    row.options_json ? String(row.options_json) : null,
+    String(row.correct_answer_json || '""'),
+    String(row.explanation || ''),
+    row.starter_code ? String(row.starter_code) : null,
+    row.coding_languages_json ? String(row.coding_languages_json) : null,
+    row.starter_code_by_lang_json ? String(row.starter_code_by_lang_json) : null,
+    row.test_cases_json ? String(row.test_cases_json) : null,
+    row.sample_input ? String(row.sample_input) : null,
+    row.sample_output ? String(row.sample_output) : null,
+    row.constraints_json ? String(row.constraints_json) : null,
+    now
+  );
+  const copyRow = db.prepare('SELECT * FROM questions WHERE id = ?').get(newId) as Row;
+  res.status(201).json({ question: mapQuestion(copyRow, false) });
+});

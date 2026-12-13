@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: korlance-portal
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 4000
+      - key: DB_PATH
+        value: /app/server/data/korlance.db
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SMTP_ENCRYPTION_KEY
+        generateValue: true
+    # To persist SQLite across container restarts/redeploys on a paid Render plan:
+    # 1. Change plan above from "free" to "starter"
+    # 2. Uncomment the disk section below:
+    # disk:
+    #   name: korlance-sqlite-data
+    #   mountPath: /app/server/data
+    #   sizeGB: 1
