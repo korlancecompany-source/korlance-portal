@@ -12,6 +12,7 @@ import {
   Lock,
   Search,
   SlidersHorizontal,
+  Trash2,
   Unlock,
   UserCheck,
   Video,
@@ -87,6 +88,8 @@ export const CandidatesPage: React.FC<{ roleScope?: 'admin' | 'hr' }> = ({
     state,
     updateCandidateStatus,
     bulkUpdateCandidateStatus,
+    deleteCandidate,
+    bulkDeleteCandidates,
     setRound2Lock,
     addCandidateNote,
     shareAssessmentLink,
@@ -115,6 +118,13 @@ export const CandidatesPage: React.FC<{ roleScope?: 'admin' | 'hr' }> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkStatus, setBulkStatus] = useState<SelectionStatus>('Selected for Round 2');
   const [confirmBulkOpen, setConfirmBulkOpen] = useState(false);
+  const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    id: string;
+    name: string;
+    applicationId: string;
+  } | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
   const [drawerCandidateId, setDrawerCandidateId] = useState<string | null>(null);
   const [quickNote, setQuickNote] = useState('');
 
@@ -336,6 +346,14 @@ export const CandidatesPage: React.FC<{ roleScope?: 'admin' | 'hr' }> = ({
                 className="rounded-md bg-[#7c3aed] px-3 py-1 text-xs font-bold text-white hover:bg-[#671eb8]"
               >
                 Apply Bulk Status
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmBulkDeleteOpen(true)}
+                className="inline-flex items-center gap-1 rounded-md bg-rose-600 px-3 py-1 text-xs font-bold text-white hover:bg-rose-700"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete Selected
               </button>
               <button
                 type="button"
@@ -740,6 +758,21 @@ export const CandidatesPage: React.FC<{ roleScope?: 'admin' | 'hr' }> = ({
                         >
                           Inspect
                         </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeleteTarget({
+                              id: cand.id,
+                              name: stu.fullName,
+                              applicationId: cand.applicationId,
+                            })
+                          }
+                          aria-label={`Delete ${stu.fullName}`}
+                          title={`Delete ${stu.fullName}`}
+                          className="rounded-md border border-rose-200 bg-rose-50 p-1.5 text-rose-600 hover:bg-rose-100 hover:text-rose-700"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                         {roleScope === 'admin' && (
                           <button
                             type="button"
@@ -784,6 +817,20 @@ export const CandidatesPage: React.FC<{ roleScope?: 'admin' | 'hr' }> = ({
                     className="rounded-lg border border-[#ded5e9] px-3 py-1.5 text-xs font-bold text-[#17131f]"
                   >
                     Inspect &amp; Decide
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDeleteTarget({
+                        id: cand.id,
+                        name: stu.fullName,
+                        applicationId: cand.applicationId,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete
                   </button>
                   {roleScope === 'admin' && (
                     <button
@@ -883,6 +930,20 @@ export const CandidatesPage: React.FC<{ roleScope?: 'admin' | 'hr' }> = ({
                 >
                   <Video className="h-3.5 w-3.5 text-[#c4b5fd]" />
                   Share Video Call Link
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDeleteTarget({
+                      id: drawerData.cand.id,
+                      name: drawerData.stu.fullName,
+                      applicationId: drawerData.cand.applicationId,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete Student
                 </button>
                 {roleScope === 'admin' && (
                   <button
@@ -1016,6 +1077,62 @@ export const CandidatesPage: React.FC<{ roleScope?: 'admin' | 'hr' }> = ({
         title="Confirm Bulk Status Update"
         message={`Apply "${bulkStatus}" to ${selectedIds.length} selected candidate(s)? Active automation rules will generate demonstration email previews accordingly.`}
         confirmLabel="Update All Selected"
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDeleteOpen}
+        onCancel={() => {
+          if (!deletingBusy) setConfirmBulkDeleteOpen(false);
+        }}
+        onConfirm={async () => {
+          if (deletingBusy || selectedIds.length === 0) return;
+          setDeletingBusy(true);
+          try {
+            const deletedIds = [...selectedIds];
+            await bulkDeleteCandidates(deletedIds);
+            if (drawerCandidateId && deletedIds.includes(drawerCandidateId)) {
+              setDrawerCandidateId(null);
+            }
+            setSelectedIds([]);
+            setConfirmBulkDeleteOpen(false);
+          } finally {
+            setDeletingBusy(false);
+          }
+        }}
+        title="Delete Selected Students"
+        message={`Permanently delete ${selectedIds.length} selected student record(s)? This removes their application, test attempts, results, interview rooms, and logs from the database and cannot be undone.`}
+        confirmLabel={deletingBusy ? 'Deleting...' : `Delete ${selectedIds.length} Student(s)`}
+        destructive
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onCancel={() => {
+          if (!deletingBusy) setDeleteTarget(null);
+        }}
+        onConfirm={async () => {
+          if (!deleteTarget || deletingBusy) return;
+          setDeletingBusy(true);
+          try {
+            const targetId = deleteTarget.id;
+            await deleteCandidate(targetId, deleteTarget.name);
+            setSelectedIds((prev) => prev.filter((id) => id !== targetId));
+            if (drawerCandidateId === targetId) {
+              setDrawerCandidateId(null);
+            }
+            setDeleteTarget(null);
+          } finally {
+            setDeletingBusy(false);
+          }
+        }}
+        title="Delete Student Record"
+        message={
+          deleteTarget
+            ? `Permanently delete ${deleteTarget.name} (${deleteTarget.applicationId})? All test attempts, scores, interviews, and email logs for this student will be removed.`
+            : ''
+        }
+        confirmLabel={deletingBusy ? 'Deleting...' : 'Delete Permanently'}
+        destructive
       />
     </div>
   );

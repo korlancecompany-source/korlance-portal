@@ -728,6 +728,89 @@ recruitmentRouter.post('/candidates/bulk-status', requireStaff(['admin', 'hr']),
   res.json({ ok: true, updatedCount: ids.length });
 });
 
+function deleteCandidateRecords(rawIds: string[]): number {
+  const uniqueIds = Array.from(new Set(rawIds.map((v) => String(v).trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  let deletedCount = 0;
+  const studentIdsToCheck = new Set<string>();
+
+  db.exec('BEGIN');
+  try {
+    const findCand = db.prepare('SELECT id, student_id, application_id FROM candidates WHERE id = ?');
+    const delEvals = db.prepare('DELETE FROM evaluations WHERE candidate_id = ?');
+    const delInterviews = db.prepare('DELETE FROM interviews WHERE candidate_id = ?');
+    const delProctoring = db.prepare('DELETE FROM proctoring_records WHERE candidate_id = ?');
+    const delRetests = db.prepare('DELETE FROM retest_requests WHERE candidate_id = ?');
+    const delResults = db.prepare('DELETE FROM assessment_results WHERE candidate_id = ?');
+    const delAttempts = db.prepare('DELETE FROM test_attempts WHERE candidate_id = ?');
+    const delActivitiesByCand = db.prepare('DELETE FROM activity_events WHERE candidate_id = ?');
+    const delComms = db.prepare('DELETE FROM communication_logs WHERE candidate_id = ?');
+    const delCandidate = db.prepare('DELETE FROM candidates WHERE id = ?');
+    const countRemaining = db.prepare('SELECT COUNT(*) AS cnt FROM candidates WHERE student_id = ?');
+    const delActivitiesByStu = db.prepare('DELETE FROM activity_events WHERE student_id = ?');
+    const delStudent = db.prepare('DELETE FROM students WHERE id = ?');
+
+    for (const cid of uniqueIds) {
+      const candRow = findCand.get(cid) as { id: string; student_id: string; application_id: string } | undefined;
+      if (!candRow) continue;
+
+      studentIdsToCheck.add(candRow.student_id);
+      delEvals.run(cid);
+      delInterviews.run(cid);
+      delProctoring.run(cid);
+      delRetests.run(cid);
+      delResults.run(cid);
+      delAttempts.run(cid);
+      delActivitiesByCand.run(cid);
+      delComms.run(cid);
+      const result = delCandidate.run(cid);
+      if (Number(result.changes || 0) > 0) {
+        deletedCount += 1;
+      }
+    }
+
+    for (const sid of studentIdsToCheck) {
+      const rem = countRemaining.get(sid) as { cnt: number } | undefined;
+      if (!rem || Number(rem.cnt || 0) === 0) {
+        delActivitiesByStu.run(sid);
+        delStudent.run(sid);
+      }
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return deletedCount;
+}
+
+recruitmentRouter.delete('/candidates/:id', requireStaff(['admin', 'hr']), (req: AuthenticatedRequest, res) => {
+  const id = String(req.params.id || '').trim();
+  if (!id) {
+    res.status(400).json({ error: 'Candidate ID is required.' });
+    return;
+  }
+  const deletedCount = deleteCandidateRecords([id]);
+  if (deletedCount === 0) {
+    res.status(404).json({ error: 'Candidate not found.' });
+    return;
+  }
+  res.json({ ok: true, deletedCount });
+});
+
+recruitmentRouter.post('/candidates/bulk-delete', requireStaff(['admin', 'hr']), (req: AuthenticatedRequest, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+  if (!ids.length) {
+    res.status(400).json({ error: 'At least one candidate ID is required.' });
+    return;
+  }
+  const deletedCount = deleteCandidateRecords(ids);
+  res.json({ ok: true, deletedCount });
+});
+
 recruitmentRouter.post('/candidates/:id/notes', requireStaff(['admin', 'hr']), (req: AuthenticatedRequest, res) => {
   const id = String(req.params.id);
   const note = String(req.body?.note || '').trim();

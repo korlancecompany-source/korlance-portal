@@ -24,6 +24,7 @@ import {
   Sparkles,
   User,
   Video,
+  Volume2,
 } from 'lucide-react';
 import { BrandMark } from '@/components/shared/BrandMark';
 import { EmptyState } from '@/components/shared/EmptyState';
@@ -101,12 +102,16 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
 
   // Media stream & WebRTC peer refs
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
+  const preJoinVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const [callSeconds, setCallSeconds] = useState(0);
   const [copiedLink, setCopiedLink] = useState(false);
   const [chatInput, setChatInput] = useState('');
+  const [audioAutoplayBlocked, setAudioAutoplayBlocked] = useState(false);
+  const [studentCallStarted, setStudentCallStarted] = useState(() => !isStudentMode);
   const [rightTab, setRightTab] = useState<'workspace' | 'chat' | 'scorecard'>(
     isStudentMode ? 'workspace' : 'scorecard'
   );
@@ -115,7 +120,7 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
 
   // Student Exam-Style Proctoring Locks inside Interview Room
   const [studentWarnings, setStudentWarnings] = useState(0);
-  const [studentFsLocked, setStudentFsLocked] = useState(() => isStudentMode);
+  const [studentFsLocked, setStudentFsLocked] = useState(false);
   const [studentWarningModal, setStudentWarningModal] = useState<{
     count: number;
     reason: string;
@@ -162,6 +167,9 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
     screenStream,
     camEnabled,
     micEnabled,
+    micLevel,
+    remoteHasAudio,
+    remoteHasVideo,
     screenSharing,
     mediaError,
     peerOnline,
@@ -183,7 +191,7 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
     initialPrompt: PRESET_PROMPTS[0],
     initialCodePad: '// Candidate live response / coding pad\n',
     welcomeSenderName: interview?.interviewerName ?? 'KORLANCE HR',
-    enabled: roomReady,
+    enabled: roomReady && (!isStudentMode || studentCallStarted),
     onPeerEndedCall: (endedBy) => {
       pushToast({
         title: `Call ended by ${endedBy}`,
@@ -205,7 +213,7 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
     },
   });
 
-  // Bind local, remote WebRTC, and screen share MediaStreams to video elements
+  // Bind local, pre-join, remote audio/video WebRTC, and screen share MediaStreams
   useEffect(() => {
     const el = localVideoRef.current;
     if (el) {
@@ -214,17 +222,53 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
         void el.play().catch(() => {});
       }
     }
-  }, [localStream, camEnabled, meetLayout, stageExpanded]);
-
-  useEffect(() => {
-    const el = remoteVideoRef.current;
-    if (el) {
-      el.srcObject = remoteStream;
-      if (remoteStream) {
-        void el.play().catch(() => {});
+    const preEl = preJoinVideoRef.current;
+    if (preEl) {
+      preEl.srcObject = localStream;
+      if (localStream) {
+        void preEl.play().catch(() => {});
       }
     }
-  }, [remoteStream, meetLayout, stageExpanded]);
+  }, [localStream, camEnabled, meetLayout, stageExpanded, studentCallStarted]);
+
+  useEffect(() => {
+    const vidEl = remoteVideoRef.current;
+    if (vidEl) {
+      vidEl.srcObject = remoteStream;
+      if (remoteStream) {
+        void vidEl.play().catch(() => {});
+      }
+    }
+
+    const audEl = remoteAudioRef.current;
+    if (audEl) {
+      const audioTracks = remoteStream?.getAudioTracks() ?? [];
+      if (audioTracks.length > 0) {
+        audEl.srcObject = new MediaStream(audioTracks);
+        audEl.muted = false;
+        audEl.volume = 1;
+        void audEl
+          .play()
+          .then(() => setAudioAutoplayBlocked(false))
+          .catch(() => setAudioAutoplayBlocked(true));
+      } else {
+        audEl.srcObject = null;
+        setAudioAutoplayBlocked(false);
+      }
+    }
+  }, [remoteStream, remoteHasAudio, meetLayout, stageExpanded, studentCallStarted]);
+
+  const unlockRemoteAudio = () => {
+    const audEl = remoteAudioRef.current;
+    if (audEl) {
+      audEl.muted = false;
+      audEl.volume = 1;
+      void audEl
+        .play()
+        .then(() => setAudioAutoplayBlocked(false))
+        .catch(() => setAudioAutoplayBlocked(true));
+    }
+  };
 
   useEffect(() => {
     const el = screenVideoRef.current;
@@ -238,7 +282,9 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
 
   // Keep student full-screen lock active & block clipboard shortcuts during live interview
   useEffect(() => {
-    if (!isStudentMode || !roomReady || !candidate || !student || !interview) return;
+    if (!isStudentMode || !roomReady || !studentCallStarted || !candidate || !student || !interview) {
+      return;
+    }
 
     const triggerStudentWarning = (reason: string, eventType: 'fullscreen' | 'tab') => {
       const nowMs = Date.now();
@@ -302,9 +348,19 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('keydown', onGlobalKey);
     };
-  }, [candidate, interview, isStudentMode, recordBrowserActivityEvent, reportStudentViolation, roomReady, student]);
+  }, [
+    candidate,
+    interview,
+    isStudentMode,
+    recordBrowserActivityEvent,
+    reportStudentViolation,
+    roomReady,
+    student,
+    studentCallStarted,
+  ]);
 
   const enterStudentFullscreen = async () => {
+    unlockRemoteAudio();
     try {
       if (document.fullscreenEnabled && !document.fullscreenElement) {
         await Promise.race([
@@ -321,6 +377,12 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
     enteredFullscreenOnceRef.current = true;
     setStudentFsLocked(false);
     if (studentWarnings <= 3) setStudentWarningModal(null);
+  };
+
+  const handleStudentStartCall = async () => {
+    if (!camEnabled || !micEnabled) return;
+    await enterStudentFullscreen();
+    setStudentCallStarted(true);
   };
 
   const handleStudentBlockedClipboard = (actionLabel: string) => {
@@ -471,8 +533,185 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
         isStudentMode && 'select-none'
       )}
     >
-      {/* Student Full-Screen Lock & >3 Warning Violation Gate */}
-      {isStudentMode && (studentFsLocked || studentWarningModal || studentWarnings > 3) && (
+      {/* Dedicated always-mounted remote audio player so voice plays regardless of video layout */}
+      <audio ref={remoteAudioRef} autoPlay playsInline className="sr-only" />
+
+      {/* Student Pre-Join Camera & Microphone Check BEFORE starting live HR call */}
+      {isStudentMode && !studentCallStarted && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#0d0718]/98 p-4 sm:p-6"
+        >
+          <div className="w-full max-w-2xl rounded-2xl border border-white/15 bg-[#130a24] p-6 sm:p-8 text-white shadow-2xl space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+              <div className="flex items-center gap-3">
+                <BrandMark dark compact showTagline={false} />
+                <div>
+                  <span className="inline-block rounded-full bg-[#7c3aed]/30 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#c4b5fd]">
+                    Round 2 Pre-Join Check
+                  </span>
+                  <h1 className="text-lg font-extrabold text-white mt-0.5">
+                    {interview.round} · Camera &amp; Mic Setup
+                  </h1>
+                </div>
+              </div>
+              <div className="text-right text-xs text-white/75">
+                <p className="font-bold text-white">{student.fullName}</p>
+                <p>{candidate.domain}</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-12 items-center">
+              <div className="sm:col-span-7 relative aspect-video overflow-hidden rounded-xl border border-white/15 bg-[#1d1233] flex items-center justify-center">
+                <video
+                  ref={preJoinVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className={camEnabled ? 'h-full w-full object-cover -scale-x-100' : 'hidden'}
+                />
+                {!camEnabled && (
+                  <div className="p-6 text-center space-y-2">
+                    <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-white/10 text-[#c4b5fd]">
+                      <CameraOff className="h-6 w-6" />
+                    </div>
+                    <p className="text-sm font-bold text-white">Camera Preview Required</p>
+                    <p className="text-xs text-white/65">
+                      Turn on your camera and microphone before starting your interview call with HR.
+                    </p>
+                  </div>
+                )}
+                <span className="absolute bottom-2.5 left-2.5 rounded-md bg-black/70 px-2.5 py-1 text-[11px] font-semibold text-white">
+                  {camEnabled ? 'Camera Live ✓' : 'Camera Off'} ·{' '}
+                  {micEnabled ? 'Mic Live ✓' : 'Mic Off'}
+                </span>
+              </div>
+
+              <div className="sm:col-span-5 space-y-3">
+                <div
+                  className={cn(
+                    'rounded-xl border p-3 text-xs space-y-2',
+                    camEnabled
+                      ? 'border-emerald-400/40 bg-emerald-500/10'
+                      : 'border-white/15 bg-white/5'
+                  )}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold flex items-center gap-1.5">
+                      <Camera className="h-4 w-4 text-[#c4b5fd]" />
+                      Camera Device
+                    </span>
+                    <span className={camEnabled ? 'text-emerald-300 font-bold' : 'text-amber-300 font-semibold'}>
+                      {camEnabled ? 'Ready' : 'Required'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void toggleCameraAndMic(!camEnabled, micEnabled)}
+                    className={cn(
+                      'w-full rounded-lg px-3 py-2 text-xs font-bold transition-colors',
+                      camEnabled
+                        ? 'bg-white/15 text-white hover:bg-white/25'
+                        : 'bg-[#7c3aed] text-white hover:bg-[#671eb8]'
+                    )}
+                  >
+                    {camEnabled ? 'Turn Off Camera' : 'Turn On Camera'}
+                  </button>
+                </div>
+
+                <div
+                  className={cn(
+                    'rounded-xl border p-3 text-xs space-y-2',
+                    micEnabled
+                      ? 'border-emerald-400/40 bg-emerald-500/10'
+                      : 'border-white/15 bg-white/5'
+                  )}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold flex items-center gap-1.5">
+                      <Mic className="h-4 w-4 text-[#c4b5fd]" />
+                      Microphone Voice
+                    </span>
+                    <span className={micEnabled ? 'text-emerald-300 font-bold' : 'text-amber-300 font-semibold'}>
+                      {micEnabled ? 'Ready' : 'Required'}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className="h-full rounded-full bg-emerald-400 transition-all duration-100"
+                      style={{ width: `${micEnabled ? Math.max(8, micLevel) : 0}%` }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void toggleCameraAndMic(camEnabled, !micEnabled)}
+                    className={cn(
+                      'w-full rounded-lg px-3 py-2 text-xs font-bold transition-colors',
+                      micEnabled
+                        ? 'bg-white/15 text-white hover:bg-white/25'
+                        : 'bg-[#7c3aed] text-white hover:bg-[#671eb8]'
+                    )}
+                  >
+                    {micEnabled ? 'Turn Off Microphone' : 'Turn On Microphone'}
+                  </button>
+                </div>
+
+                {(!camEnabled || !micEnabled) && (
+                  <button
+                    type="button"
+                    onClick={() => void toggleCameraAndMic(true, true)}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[#c4b5fd]/40 bg-[#7c3aed]/25 px-3 py-2.5 text-xs font-bold text-[#e9d5ff] hover:bg-[#7c3aed]/40"
+                  >
+                    <Video className="h-4 w-4" />
+                    Enable Camera &amp; Mic Together
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {mediaError && (
+              <div className="rounded-xl border border-rose-400/40 bg-rose-500/15 px-4 py-3 text-xs text-rose-200">
+                <strong>Permission / Device Notice:</strong> {mediaError} Allow camera and
+                microphone access in browser site settings, then click Turn On again.
+              </div>
+            )}
+
+            <div className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-xs text-white/75">
+              Once your camera and microphone are turned on, click{' '}
+              <strong className="text-white">Start Call with HR</strong> below. Your browser will
+              enter locked full-screen mode (copy/paste disabled; &gt;3 exits trigger an HR alert).
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={handleLeaveCall}
+                className="rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-xs font-bold text-white/80 hover:bg-white/10"
+              >
+                Exit Back to Portal
+              </button>
+              <button
+                type="button"
+                disabled={!camEnabled || !micEnabled}
+                onClick={() => void handleStudentStartCall()}
+                className={cn(
+                  'inline-flex items-center gap-2 rounded-xl px-6 py-3 text-sm font-extrabold transition-colors',
+                  camEnabled && micEnabled
+                    ? 'bg-emerald-500 text-white hover:bg-emerald-600 shadow-lg shadow-emerald-950/50'
+                    : 'cursor-not-allowed bg-white/10 text-white/40'
+                )}
+              >
+                <Video className="h-4 w-4" />
+                Start Call with HR
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Student Full-Screen Lock & >3 Warning Violation Gate (after call started) */}
+      {isStudentMode && studentCallStarted && (studentFsLocked || studentWarningModal || studentWarnings > 3) && (
         <div
           role="dialog"
           aria-modal="true"
@@ -680,6 +919,22 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
             stageExpanded && !isStudentMode ? 'md:col-span-12' : 'md:col-span-8'
           )}
         >
+          {audioAutoplayBlocked && remoteStream && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/60 bg-amber-500/20 px-4 py-2.5 text-xs text-amber-100">
+              <span className="font-semibold flex items-center gap-2">
+                <Volume2 className="h-4 w-4 text-amber-300" />
+                Your browser paused speaker playback for {remoteLabel}&apos;s audio. Click once to hear voice clearly.
+              </span>
+              <button
+                type="button"
+                onClick={unlockRemoteAudio}
+                className="rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-emerald-600"
+              >
+                Enable Speaker Audio
+              </button>
+            </div>
+          )}
+
           {meetLayout === 'speaker' ? (
             /* Google Meet Large Primary Stage + Floating Bottom-Right PiP Self Tile */
             <div className="relative flex flex-1 min-h-[420px] lg:min-h-[540px] flex-col items-center justify-center overflow-hidden rounded-2xl border border-white/10 bg-[#180e2e] text-center shadow-xl">
@@ -687,9 +942,10 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
                 ref={remoteVideoRef}
                 autoPlay
                 playsInline
-                className={remoteStream ? 'h-full w-full object-cover' : 'hidden'}
+                muted
+                className={remoteStream && remoteHasVideo ? 'h-full w-full object-cover' : 'hidden'}
               />
-              {!remoteStream && (
+              {(!remoteStream || !remoteHasVideo) && (
                 <div className="p-8 flex flex-col items-center">
                   <div className="flex h-28 w-28 items-center justify-center rounded-full border-2 border-[#7c3aed] bg-[#7c3aed]/20 text-3xl font-extrabold text-[#c4b5fd]">
                     {remoteLabel
@@ -721,7 +977,9 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
               {/* Primary Stage Speaker Label */}
               <span className="absolute bottom-4 left-4 rounded-lg bg-black/65 px-3 py-1.5 text-xs font-bold text-white backdrop-blur-xs">
                 {remoteLabel} {!isStudentMode ? '· Student Stage' : '· HR Interviewer'}{' '}
-                {remoteStream ? '· WebRTC Live' : ''}
+                {remoteStream
+                  ? `· ${remoteHasAudio ? 'Audio Live ✓' : 'No Remote Mic'}`
+                  : ''}
               </span>
 
               {/* Floating Google Meet Style Self PiP Window (Bottom-Right) */}
@@ -754,9 +1012,10 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
                   ref={remoteVideoRef}
                   autoPlay
                   playsInline
-                  className={remoteStream ? 'h-full w-full object-cover' : 'hidden'}
+                  muted
+                  className={remoteStream && remoteHasVideo ? 'h-full w-full object-cover' : 'hidden'}
                 />
-                {!remoteStream && (
+                {(!remoteStream || !remoteHasVideo) && (
                   <div className="p-6 flex flex-col items-center">
                     <div className="flex h-20 w-20 items-center justify-center rounded-full border-2 border-[#7c3aed] bg-[#7c3aed]/20 text-2xl font-extrabold text-[#c4b5fd]">
                       {remoteLabel
@@ -772,7 +1031,10 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
                   </div>
                 )}
                 <span className="absolute bottom-3 left-3 rounded-md bg-black/60 px-2.5 py-1 text-[11px] font-semibold text-white">
-                  {remoteLabel} {remoteStream ? '· WebRTC Live' : ''}
+                  {remoteLabel}{' '}
+                  {remoteStream
+                    ? `· ${remoteHasAudio ? 'Audio Live ✓' : 'No Remote Mic'}`
+                    : ''}
                 </span>
               </div>
 
@@ -825,9 +1087,26 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
           {/* Call Action Controls */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#130a24] px-4 py-3">
             <div className="flex flex-wrap items-center gap-2">
+              {!isStudentMode && (!camEnabled || !micEnabled) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockRemoteAudio();
+                    void toggleCameraAndMic(true, true);
+                  }}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 transition-colors"
+                >
+                  <Video className="h-4 w-4" />
+                  Turn On Cam &amp; Mic
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => toggleCameraAndMic(!camEnabled, micEnabled)}
+                onClick={() => {
+                  unlockRemoteAudio();
+                  void toggleCameraAndMic(!camEnabled, micEnabled);
+                }}
                 className={cn(
                   'inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition-colors',
                   camEnabled
@@ -850,7 +1129,10 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
 
               <button
                 type="button"
-                onClick={() => toggleCameraAndMic(camEnabled, !micEnabled)}
+                onClick={() => {
+                  unlockRemoteAudio();
+                  void toggleCameraAndMic(camEnabled, !micEnabled);
+                }}
                 className={cn(
                   'inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition-colors',
                   micEnabled
@@ -870,6 +1152,27 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
                   </>
                 )}
               </button>
+
+              {remoteStream && (
+                <button
+                  type="button"
+                  onClick={unlockRemoteAudio}
+                  title="Ensure speaker playback is enabled for remote audio"
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors',
+                    remoteHasAudio && !audioAutoplayBlocked
+                      ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                      : 'border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                  )}
+                >
+                  <Volume2 className="h-4 w-4" />
+                  {audioAutoplayBlocked
+                    ? 'Click to Enable Speaker'
+                    : remoteHasAudio
+                    ? 'Peer Audio Live'
+                    : 'Awaiting Peer Mic'}
+                </button>
+              )}
 
               <button
                 type="button"

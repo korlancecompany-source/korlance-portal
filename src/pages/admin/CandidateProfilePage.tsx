@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, FileText, Mail, ShieldCheck, UserCheck } from 'lucide-react';
+import { ArrowLeft, FileText, Mail, ShieldCheck, Trash2, UserCheck } from 'lucide-react';
+import { ConfirmDialog } from '@/components/shared/Modal';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { StatusBadge } from '@/components/shared/StatusBadge';
@@ -25,8 +26,13 @@ const STATUS_OPTIONS: SelectionStatus[] = [
 export const CandidateProfilePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { state, updateCandidateStatus, generateManualEmailPreview, addCandidateNote } =
-    usePortal();
+  const {
+    state,
+    updateCandidateStatus,
+    deleteCandidate,
+    generateManualEmailPreview,
+    addCandidateNote,
+  } = usePortal();
 
   const candidate = state.candidates.find((c) => c.id === id);
   const student = candidate
@@ -40,6 +46,8 @@ export const CandidateProfilePage: React.FC = () => {
     state.emailTemplates[4]?.id ?? state.emailTemplates[0]?.id ?? ''
   );
   const [noteInput, setNoteInput] = useState('');
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletingBusy, setDeletingBusy] = useState(false);
 
   const timeline = useMemo(
     () =>
@@ -98,6 +106,14 @@ export const CandidateProfilePage: React.FC = () => {
             >
               <UserCheck className="h-4 w-4" />
               Select for Round 2
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+            >
+              <Trash2 className="h-4 w-4" />
+              Delete Student
             </button>
           </>
         }
@@ -394,6 +410,28 @@ export const CandidateProfilePage: React.FC = () => {
           </div>
         </section>
       </div>
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        onCancel={() => {
+          if (!deletingBusy) setConfirmDeleteOpen(false);
+        }}
+        onConfirm={async () => {
+          if (deletingBusy) return;
+          setDeletingBusy(true);
+          try {
+            await deleteCandidate(candidate.id, student.fullName);
+            setConfirmDeleteOpen(false);
+            navigate('/admin/candidates');
+          } finally {
+            setDeletingBusy(false);
+          }
+        }}
+        title="Delete Student Record"
+        message={`Permanently delete ${student.fullName} (${candidate.applicationId})? This deletes all test attempts, interview schedules, and logs from the database.`}
+        confirmLabel={deletingBusy ? 'Deleting...' : 'Delete Permanently'}
+        destructive
+      />
     </div>
   );
 };

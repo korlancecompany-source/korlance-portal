@@ -210,6 +210,8 @@ interface PortalContextValue {
     note?: string
   ) => CommunicationLog | null;
   bulkUpdateCandidateStatus: (candidateIds: string[], newStatus: SelectionStatus) => number;
+  deleteCandidate: (candidateId: string, candidateName?: string) => Promise<void>;
+  bulkDeleteCandidates: (candidateIds: string[]) => Promise<number>;
   setRound2Lock: (candidateId: string, unlocked: boolean) => void;
   addCandidateNote: (candidateId: string, note: string) => void;
 
@@ -716,6 +718,57 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         })
         .catch(() => {});
       return candidateIds.length;
+    },
+    [pushToast, refreshBootstrap]
+  );
+
+  const deleteCandidate = useCallback(
+    async (candidateId: string, candidateName?: string): Promise<void> => {
+      try {
+        await apiDelete(`/candidates/${candidateId}`);
+        await refreshBootstrap();
+        pushToast({
+          title: 'Student Record Deleted',
+          description: candidateName
+            ? `${candidateName} and associated logs were permanently removed.`
+            : 'Candidate and associated records were permanently removed.',
+          variant: 'success',
+        });
+      } catch (err) {
+        pushToast({
+          title: 'Delete Failed',
+          description: err instanceof Error ? err.message : 'Unable to delete candidate record.',
+          variant: 'error',
+        });
+        throw err;
+      }
+    },
+    [pushToast, refreshBootstrap]
+  );
+
+  const bulkDeleteCandidates = useCallback(
+    async (candidateIds: string[]): Promise<number> => {
+      if (candidateIds.length === 0) return 0;
+      try {
+        const res = await apiPost<{ ok: boolean; deletedCount: number }>('/candidates/bulk-delete', {
+          ids: candidateIds,
+        });
+        await refreshBootstrap();
+        const deleted = res.deletedCount ?? candidateIds.length;
+        pushToast({
+          title: `${deleted} Student${deleted === 1 ? '' : 's'} Deleted`,
+          description: 'Selected student records, scores, and interviews were permanently deleted.',
+          variant: 'success',
+        });
+        return deleted;
+      } catch (err) {
+        pushToast({
+          title: 'Bulk Delete Failed',
+          description: err instanceof Error ? err.message : 'Unable to delete selected candidates.',
+          variant: 'error',
+        });
+        throw err;
+      }
     },
     [pushToast, refreshBootstrap]
   );
@@ -1380,6 +1433,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateStudentProfile,
       updateCandidateStatus,
       bulkUpdateCandidateStatus,
+      deleteCandidate,
+      bulkDeleteCandidates,
       setRound2Lock,
       addCandidateNote,
       createCampaign,
@@ -1443,6 +1498,8 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       updateStudentProfile,
       updateCandidateStatus,
       bulkUpdateCandidateStatus,
+      deleteCandidate,
+      bulkDeleteCandidates,
       setRound2Lock,
       addCandidateNote,
       createCampaign,
