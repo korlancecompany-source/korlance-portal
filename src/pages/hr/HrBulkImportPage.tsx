@@ -11,30 +11,19 @@ import {
   Mail,
   Send,
   Sparkles,
+  Trash2,
   UserPlus,
   Users,
 } from 'lucide-react';
+import { ConfirmDialog } from '@/components/shared/Modal';
 import { EmailPreviewModal } from '@/components/shared/EmailPreviewModal';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { usePortal } from '@/context/PortalContext';
 import { resolveCourseConfig } from '@/data/mock/courseCatalog';
-import { CommunicationLog } from '@/types/portal';
+import { Candidate, CommunicationLog } from '@/types/portal';
+import { parseExcelOrTextImport } from '@/utils/excelPasteParser';
 import { buildGmailComposeUrl } from '@/utils/format';
-
-interface ParsedImportRow {
-  rowKey: string;
-  fullName: string;
-  email: string;
-  phone: string;
-  college: string;
-  courseOrDomain: string;
-  academicYear: string;
-  graduationYear: number;
-  valid: boolean;
-  isExisting: boolean;
-  issue?: string;
-}
 
 const SAMPLE_EXCEL_TSV = `Full Name\tEmail\tPhone\tCollege\tCourse\tAcademic Year\tGraduation Year
 Srinivas Kulkarni\tsrinivas.k@example.com\t+91 98490 55101\tCBIT Hyderabad\tFull Stack Web Development\t4th Year\t2027
@@ -44,95 +33,14 @@ Deepika Verma\tdeepika.v@example.com\t+91 98200 55104\tCOEP Pune\tVLSI\t4th Year
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function splitStructuredLine(line: string): string[] | null {
-  if (line.includes('\t')) return line.split('\t').map((v) => v.trim());
-  if (line.includes(',')) return line.split(',').map((v) => v.trim().replace(/^"|"$/g, ''));
-  if (line.includes(';')) return line.split(';').map((v) => v.trim());
-  if (line.includes('|')) return line.split('|').map((v) => v.trim());
-  return null;
-}
-
-function parseFreeformLine(
-  line: string,
-  defaultCourse: string,
-  courses: ReturnType<typeof usePortal>['state']['courses']
-): {
-  fullName: string;
-  email: string;
-  phone: string;
-  college: string;
-  rawCourse: string;
-  academicYear: string;
-  graduationYear: number;
-} {
-  const tokens = line.trim().split(/\s+/).filter(Boolean);
-  const emailIdx = tokens.findIndex((t) => EMAIL_REGEX.test(t));
-  const email = emailIdx >= 0 ? tokens[emailIdx] : '';
-
-  const phoneIdx = tokens.findIndex(
-    (t, idx) => idx !== emailIdx && /^\+?\d[\d-]{7,14}$/.test(t.replace(/[()]/g, ''))
-  );
-  const phone = phoneIdx >= 0 ? tokens[phoneIdx] : 'Not provided';
-
-  const gradIdx = tokens.findIndex(
-    (t, idx) => idx !== emailIdx && idx !== phoneIdx && /^20[2-3]\d$/.test(t)
-  );
-  const graduationYear = gradIdx >= 0 ? Number(tokens[gradIdx]) : 2027;
-
-  // Remaining descriptive words (name / college)
-  const used = new Set([emailIdx, phoneIdx, gradIdx].filter((i) => i >= 0));
-  const remaining = tokens
-    .map((t, idx) => ({ t, idx }))
-    .filter((item) => !used.has(item.idx));
-
-  // Check if any trailing tokens match a course keyword explicitly
-  let matchedCourse = defaultCourse;
-  const fullLower = line.toLowerCase();
-  const matchedCourseObj = courses.find(
-    (c) =>
-      fullLower.includes(c.name.toLowerCase()) ||
-      c.aliases?.some((a) => a.length > 2 && fullLower.includes(a.toLowerCase()))
-  );
-  if (matchedCourseObj) {
-    matchedCourse = matchedCourseObj.name;
-  }
-
-  // Name: tokens appearing before email/phone, or the very first remaining token
-  const anchor = Math.min(
-    emailIdx >= 0 ? emailIdx : tokens.length,
-    phoneIdx >= 0 ? phoneIdx : tokens.length
-  );
-  const beforeContact = remaining.filter((r) => r.idx < anchor).map((r) => r.t);
-  const afterContact = remaining.filter((r) => r.idx > anchor).map((r) => r.t);
-
-  const fullName =
-    beforeContact.length > 0
-      ? beforeContact.join(' ')
-      : afterContact.length > 0
-        ? afterContact[0]
-        : email
-          ? email.split('@')[0]
-          : '';
-  const college =
-    beforeContact.length > 0 && afterContact.length > 0
-      ? afterContact.join(' ')
-      : afterContact.length > 1
-        ? afterContact.slice(1).join(' ')
-        : 'Campus / Direct Intake';
-
-  return {
-    fullName,
-    email,
-    phone,
-    college,
-    rawCourse: matchedCourse,
-    academicYear: '4th Year',
-    graduationYear,
-  };
-}
-
 export const HrBulkImportPage: React.FC = () => {
-  const { state, bulkImportStudentsAndSendRound1 } = usePortal();
+  const {
+    state,
+    bulkImportStudentsAndSendRound1,
+    bulkDispatchRound1Mails,
+    deleteCandidate,
+    bulkDeleteCandidates,
+  } = usePortal();
 
   const [rawText, setRawText] = useState('');
   const [selectedCampaignId, setSelectedCampaignId] = useState(
@@ -164,12 +72,26 @@ export const HrBulkImportPage: React.FC = () => {
   const [editingLogId, setEditingLogId] = useState<string | null>(null);
   const [courseOverrides, setCourseOverrides] = useState<Record<string, string>>({});
   const [importing, setImporting] = useState(false);
+  const [sendingAll, setSendingAll] = useState(false);
+  const [sendModes, setSendModes] = useState<Record<string, 'auto' | 'manual'>>({});
+  const [selectedLogIds, setSelectedLogIds] = useState<string[]>([]);
+  const [confirmBulkDeleteOpen, setConfirmBulkDeleteOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    logId: string;
+    candidateId: string;
+    name: string;
+  } | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
+  const [blockedManualDrafts, setBlockedManualDrafts] = useState<
+    Array<{ id: string; name: string; email: string; gmailUrl: string }>
+  >([]);
   const [dispatchResult, setDispatchResult] = useState<{
     importedCount: number;
     skippedDuplicates: number;
     dispatchedCount?: number;
     draftCount?: number;
     createdLogs: CommunicationLog[];
+    createdCandidates?: Candidate[];
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -178,108 +100,18 @@ export const HrBulkImportPage: React.FC = () => {
     [state.students]
   );
 
-  const parsedRows = useMemo<ParsedImportRow[]>(() => {
-    const lines = rawText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    if (lines.length === 0) return [];
-
-    const structuredFirst = splitStructuredLine(lines[0]);
-    const firstCells = (structuredFirst ?? lines[0].split(/\s+/)).map((c) => c.toLowerCase());
-    const hasHeader =
-      firstCells.some((c) => c === 'email' || c.includes('email id')) &&
-      firstCells.some((c) => c.includes('name'));
-
-    const colIdx = {
-      name: hasHeader ? firstCells.findIndex((c) => c.includes('name')) : -1,
-      email: hasHeader ? firstCells.findIndex((c) => c.includes('mail')) : -1,
-      phone: hasHeader ? firstCells.findIndex((c) => c.includes('phone') || c.includes('mobile')) : -1,
-      college: hasHeader ? firstCells.findIndex((c) => c.includes('college') || c.includes('univ') || c.includes('city')) : -1,
-      course: hasHeader
-        ? firstCells.findIndex((c) => c.includes('course') || c.includes('domain') || c.includes('track'))
-        : -1,
-      year: hasHeader ? firstCells.findIndex((c) => c.includes('academic')) : -1,
-      grad: hasHeader ? firstCells.findIndex((c) => c.includes('grad')) : -1,
-    };
-
-    const dataLines = hasHeader ? lines.slice(1) : lines;
-    return dataLines.map((line, idx) => {
-      const structured = splitStructuredLine(line);
-      let fullName = '';
-      let email = '';
-      let phone = 'Not provided';
-      let college = 'Campus / Direct Intake';
-      let rawCourse = defaultCourse;
-      let academicYear = '4th Year';
-      let graduationYear = 2027;
-
-      if (structured && structured.length >= 2) {
-        if (hasHeader && colIdx.email >= 0 && EMAIL_REGEX.test(structured[colIdx.email] ?? '')) {
-          fullName = (structured[colIdx.name >= 0 ? colIdx.name : 0] ?? '').trim();
-          email = (structured[colIdx.email] ?? '').trim();
-          phone = (colIdx.phone >= 0 ? structured[colIdx.phone] : '') || 'Not provided';
-          college = (colIdx.college >= 0 ? structured[colIdx.college] : '') || 'Imported Campus List';
-          rawCourse = (colIdx.course >= 0 ? structured[colIdx.course] : '') || defaultCourse;
-          academicYear = (colIdx.year >= 0 ? structured[colIdx.year] : '') || '4th Year';
-          const gradRaw = Number(colIdx.grad >= 0 ? structured[colIdx.grad] : 2027);
-          graduationYear = Number.isFinite(gradRaw) && gradRaw > 2020 ? gradRaw : 2027;
-        } else {
-          // Even in tab/comma sheets without headers, detect email & phone cleanly in any column order
-          const free = parseFreeformLine(structured.join(' '), defaultCourse, state.courses);
-          const structEmailIdx = structured.findIndex((c) => EMAIL_REGEX.test(c));
-          email = structEmailIdx >= 0 ? structured[structEmailIdx] : free.email;
-          fullName =
-            structEmailIdx === 1 && structured[0]
-              ? structured[0]
-              : free.fullName;
-          phone = structured.find((c, i) => i !== structEmailIdx && /^\+?\d[\d\s-]{7,15}$/.test(c)) || free.phone;
-          const restCols = structured.filter(
-            (c) => c && c !== email && c !== phone && c !== fullName
-          );
-          college = restCols[0] || free.college;
-          rawCourse = restCols[1] || free.rawCourse || defaultCourse;
-          academicYear = restCols[2] || '4th Year';
-          const gradNum = Number(restCols[3]);
-          graduationYear = Number.isFinite(gradNum) && gradNum > 2020 ? gradNum : free.graduationYear;
-        }
-      } else {
-        const parsed = parseFreeformLine(line, defaultCourse, state.courses);
-        fullName = parsed.fullName;
-        email = parsed.email;
-        phone = parsed.phone;
-        college = parsed.college;
-        rawCourse = parsed.rawCourse;
-        academicYear = parsed.academicYear;
-        graduationYear = parsed.graduationYear;
-      }
-
-      const rowKey = `${idx}-${email}`;
+  const parsedRows = useMemo(() => {
+    const rows = parseExcelOrTextImport(rawText, defaultCourse, state.courses);
+    return rows.map((row) => {
       const resolvedCourse = resolveCourseConfig(
-        courseOverrides[rowKey] ?? rawCourse,
+        courseOverrides[row.rowKey] ?? row.courseOrDomain,
         state.courses
       ).name;
-
-      const emailValid = EMAIL_REGEX.test(email);
-      const isExisting = emailValid && existingEmails.has(email.toLowerCase());
-      const valid = Boolean(fullName.trim()) && emailValid;
-
-      let issue: string | undefined;
-      if (!emailValid) issue = 'Valid email ID not found on line';
-      else if (!fullName.trim()) issue = 'Missing name';
-
+      const isExisting = row.valid && existingEmails.has(row.email.toLowerCase());
       return {
-        rowKey,
-        fullName,
-        email,
-        phone,
-        college,
+        ...row,
         courseOrDomain: resolvedCourse,
-        academicYear,
-        graduationYear,
-        valid,
         isExisting,
-        issue,
       };
     });
   }, [courseOverrides, defaultCourse, existingEmails, rawText, state.courses]);
@@ -312,22 +144,119 @@ export const HrBulkImportPage: React.FC = () => {
   const handleImportAndSend = async () => {
     if (validRows.length === 0 || importing) return;
     setImporting(true);
+    setBlockedManualDrafts([]);
     try {
       const chosenSender =
         senderSelection === '__CUSTOM__' ? customSenderEmail.trim() : senderSelection;
+      const resolvedSender = chosenSender || savedSenders[0];
+      const hasAutoTransport = Boolean(
+        customSenderPasskey.trim() ||
+          smtpAccounts.some(
+            (a) => a.email.toLowerCase() === resolvedSender.toLowerCase() && a.hasPasskey
+          ) ||
+          Boolean(state.settings.appsScriptWebhookUrl) ||
+          Boolean(state.settings.hasResendKey)
+      );
+
       const summary = await bulkImportStudentsAndSendRound1({
         campaignId: selectedCampaignId,
         sendRound1Mail,
-        senderEmail: chosenSender || savedSenders[0],
+        prepareOnly: sendRound1Mail,
+        senderEmail: resolvedSender,
         senderPasskey:
           senderSelection === '__CUSTOM__' && customSenderPasskey.trim()
             ? customSenderPasskey.trim()
             : undefined,
         rows: validRows,
       });
+
+      const initialModes: Record<string, 'auto' | 'manual'> = {};
+      summary.createdLogs.forEach((l) => {
+        initialModes[l.id] = hasAutoTransport ? 'auto' : 'manual';
+      });
+      setSendModes(initialModes);
+      setSelectedLogIds([]);
       setDispatchResult(summary);
     } finally {
       setImporting(false);
+    }
+  };
+
+  const handleSendAll = async () => {
+    if (!dispatchResult || dispatchResult.createdLogs.length === 0 || sendingAll) return;
+
+    const autoLogIds: string[] = [];
+    const manualLogs: Array<{
+      log: CommunicationLog;
+      gmailUrl: string;
+    }> = [];
+
+    for (const dispatched of dispatchResult.createdLogs) {
+      const log = state.communicationLogs.find((l) => l.id === dispatched.id) ?? dispatched;
+      const mode = sendModes[log.id] ?? 'manual';
+      if (mode === 'auto') {
+        autoLogIds.push(log.id);
+      } else {
+        manualLogs.push({
+          log,
+          gmailUrl: buildGmailComposeUrl({
+            to: log.recipientEmail,
+            subject: log.subject,
+            body: log.bodyPreview,
+          }),
+        });
+      }
+    }
+
+    // Open browser Gmail compose drafts synchronously inside user gesture
+    const blocked: Array<{ id: string; name: string; email: string; gmailUrl: string }> = [];
+    manualLogs.forEach((item, idx) => {
+      const win = window.open(item.gmailUrl, '_blank');
+      if (win) {
+        try {
+          win.opener = null;
+        } catch {
+          // Cross-origin window opener isolation already active
+        }
+      } else if (idx > 0) {
+        blocked.push({
+          id: item.log.id,
+          name: item.log.candidateName,
+          email: item.log.recipientEmail,
+          gmailUrl: item.gmailUrl,
+        });
+      }
+    });
+    setBlockedManualDrafts(blocked);
+
+    const chosenSender =
+      senderSelection === '__CUSTOM__' ? customSenderEmail.trim() : senderSelection;
+
+    setSendingAll(true);
+    try {
+      const result = await bulkDispatchRound1Mails({
+        autoLogIds,
+        manualLogIds: manualLogs.map((m) => m.log.id),
+        senderEmail: chosenSender || savedSenders[0],
+        senderPasskey:
+          senderSelection === '__CUSTOM__' && customSenderPasskey.trim()
+            ? customSenderPasskey.trim()
+            : undefined,
+      });
+      setDispatchResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              dispatchedCount: (prev.dispatchedCount ?? 0) + result.sentCount,
+              createdLogs: prev.createdLogs.map(
+                (oldLog) =>
+                  result.updatedLogs.find((u) => u.id === oldLog.id) ?? oldLog
+              ),
+            }
+          : null
+      );
+    } finally {
+      setSendingAll(false);
     }
   };
 
@@ -571,11 +500,12 @@ export const HrBulkImportPage: React.FC = () => {
             />
             <span>
               <strong className="block text-[#17131f]">
-                Auto-Generate &amp; Send Round 1 Test Link
+                Prepare Round 1 Links &amp; Send Queue
               </strong>
               <span className="text-[#514a59]">
-                Matches course test rule (20+1 Coding or 30 QnA) and generates unique Round 1 invite
-                link + mail dispatch.
+                Extracts Name, Mobile, Email &amp; Domain cleanly, creates Round 1 links, then lets
+                you pick <strong>Auto</strong> or <strong>Manual</strong> per student before
+                clicking <strong>Send All</strong>.
               </span>
             </span>
           </label>
@@ -588,8 +518,8 @@ export const HrBulkImportPage: React.FC = () => {
           >
             <Send className="h-4 w-4" />
             {importing
-              ? 'Generating Links & Dispatching...'
-              : `Import ${validRows.length} Student${validRows.length === 1 ? '' : 's'} & Send Round 1 Mail`}
+              ? 'Preparing Imported List...'
+              : `Import ${validRows.length} Student${validRows.length === 1 ? '' : 's'} into Send List`}
           </button>
         </aside>
       </div>
@@ -673,123 +603,381 @@ export const HrBulkImportPage: React.FC = () => {
         </section>
       )}
 
-      {/* Step 3: Dispatched Round 1 Links Table */}
-      {dispatchResult && (
-        <section className="rounded-xl border border-emerald-200 bg-white overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-100 bg-emerald-50 px-5 py-3.5 text-xs">
-            <div className="flex items-center gap-2 font-bold text-emerald-950">
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              Processed {dispatchResult.importedCount} Student
-              {dispatchResult.importedCount === 1 ? '' : 's'} &amp; Generated{' '}
-              {dispatchResult.createdLogs.length} Direct Round 1 Invite Link
-              {dispatchResult.createdLogs.length === 1 ? '' : 's'}
+      {/* Step 3: Imported Student List — Auto / Manual Modes, Delete Section & Single Send All */}
+      {dispatchResult && dispatchResult.createdLogs.length > 0 && (() => {
+        const currentLogs = dispatchResult.createdLogs;
+        const autoCount = currentLogs.filter((l) => (sendModes[l.id] ?? 'manual') === 'auto').length;
+        const manualCount = currentLogs.length - autoCount;
+        const allSelected =
+          currentLogs.length > 0 &&
+          currentLogs.every((l) => selectedLogIds.includes(l.id));
+
+        return (
+          <section className="rounded-xl border border-emerald-200 bg-white overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-100 bg-emerald-50 px-5 py-3.5 text-xs">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 font-bold text-emerald-950">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                  Imported {currentLogs.length} Student{currentLogs.length === 1 ? '' : 's'} ·{' '}
+                  {autoCount} Auto · {manualCount} Manual
+                </div>
+                <p className="text-[11px] text-emerald-800">
+                  Select <strong>Auto</strong> (server auto email) or <strong>Manual</strong> (open
+                  browser draft) per student, delete unwanted rows, then click{' '}
+                  <strong>Send All</strong>.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: Record<string, 'auto' | 'manual'> = {};
+                    currentLogs.forEach((l) => {
+                      next[l.id] = 'auto';
+                    });
+                    setSendModes(next);
+                  }}
+                  className="rounded-lg border border-[#c4b5fd] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#671eb8] hover:bg-[#faf7ff]"
+                >
+                  All Auto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: Record<string, 'auto' | 'manual'> = {};
+                    currentLogs.forEach((l) => {
+                      next[l.id] = 'manual';
+                    });
+                    setSendModes(next);
+                  }}
+                  className="rounded-lg border border-[#ded5e9] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#17131f] hover:bg-[#f1edf7]"
+                >
+                  All Manual
+                </button>
+
+                {selectedLogIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmBulkDeleteOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-rose-700"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete Selected ({selectedLogIds.length})
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={sendingAll || currentLogs.length === 0}
+                  onClick={() => void handleSendAll()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#7c3aed] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#671eb8] disabled:opacity-50"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {sendingAll
+                    ? 'Sending Queue...'
+                    : `Send All (${autoCount} Auto · ${manualCount} Manual)`}
+                </button>
+              </div>
             </div>
-            <StatusBadge
-              label={
-                (dispatchResult.dispatchedCount ?? 0) > 0
-                  ? `${dispatchResult.dispatchedCount} Sent Live via SMTP`
-                  : 'Links Ready · Copy or Enter Sender App Password'
-              }
-              tone={(dispatchResult.dispatchedCount ?? 0) > 0 ? 'success' : 'violet'}
-            />
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-[#eae6f0] bg-[#faf9fc] text-[11px] font-bold uppercase text-[#6f6878]">
-                <tr>
-                  <th className="px-4 py-2.5">Student</th>
-                  <th className="px-4 py-2.5">From → To Mail ID</th>
-                  <th className="px-4 py-2.5">Delivery &amp; Shareable URL</th>
-                  <th className="px-4 py-2.5">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#eae6f0]">
-                {dispatchResult.createdLogs.map((dispatched) => {
-                  const log =
-                    state.communicationLogs.find((l) => l.id === dispatched.id) ?? dispatched;
-                  const fullInviteUrl = `${window.location.origin}${log.actionLink ?? ''}`;
-                  const gmailUrl = buildGmailComposeUrl({
-                    to: log.recipientEmail,
-                    subject: log.subject,
-                    body: log.bodyPreview,
-                  });
-                  const mailtoUrl = `mailto:${encodeURIComponent(log.recipientEmail)}?subject=${encodeURIComponent(log.subject)}&body=${encodeURIComponent(log.bodyPreview)}`;
-                  return (
-                    <tr key={log.id} className="hover:bg-[#faf7ff]/40">
-                      <td className="px-4 py-3 font-bold text-[#17131f]">{log.candidateName}</td>
-                      <td className="px-4 py-3 font-mono text-[#514a59]">
-                        <span className="text-[11px] font-bold text-[#671eb8] block">
-                          From: {log.senderEmail ?? savedSenders[0]}
-                        </span>
-                        To: {log.recipientEmail}
-                      </td>
-                      <td className="px-4 py-3 space-y-1 max-w-md">
-                        <StatusBadge
-                          label={log.status}
-                          tone={log.status.startsWith('SENT VIA') ? 'success' : 'warning'}
-                        />
-                        {log.deliveryError && (
-                          <p className="text-[11px] text-amber-800">{log.deliveryError}</p>
-                        )}
-                        <p className="rounded border border-[#eae6f0] bg-[#faf9fc] px-2 py-1 font-mono text-[10px] text-[#514a59] break-all">
-                          {fullInviteUrl}
-                        </p>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <a
-                            href={gmailUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
-                          >
-                            <Mail className="h-3 w-3" />
-                            Gmail Web
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() => copyText(log.id, fullInviteUrl)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[#ded5e9] bg-white px-2.5 py-1 text-[11px] font-bold text-[#17131f] hover:bg-[#f1edf7]"
-                          >
-                            <Copy className="h-3 w-3 text-[#7c3aed]" />
-                            {copiedId === log.id ? 'Copied URL!' : 'Copy Link'}
-                          </button>
-                          <a
-                            href={mailtoUrl}
-                            className="inline-flex items-center gap-1 rounded-md border border-[#ded5e9] bg-white px-2.5 py-1 text-[11px] font-bold text-[#514a59] hover:bg-[#f1edf7]"
-                          >
-                            <Mail className="h-3 w-3" />
-                            Mail App
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() => setEditingLogId(log.id)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[#c4b5fd] bg-[#faf7ff] px-2.5 py-1 text-[11px] font-bold text-[#671eb8] hover:bg-[#f1edf7]"
-                          >
-                            <Edit3 className="h-3 w-3" />
-                            Edit / SMTP Send
-                          </button>
-                          {log.actionLink && (
+
+            {blockedManualDrafts.length > 0 && (
+              <div className="border-b border-[#ded5e9] bg-[#faf7ff] px-5 py-3 text-xs text-[#17131f] flex flex-wrap items-center gap-2">
+                <span className="font-bold text-[#671eb8]">
+                  Additional Manual Draft Links (click to open if held by popup settings):
+                </span>
+                {blockedManualDrafts.map((item) => (
+                  <a
+                    key={item.id}
+                    href={item.gmailUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    Open {item.name} Draft
+                  </a>
+                ))}
+              </div>
+            )}
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-[#eae6f0] bg-[#faf9fc] text-[11px] font-bold uppercase text-[#6f6878]">
+                  <tr>
+                    <th className="px-3 py-2.5 w-9">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all imported students"
+                        checked={allSelected}
+                        onChange={(e) => {
+                          setSelectedLogIds(
+                            e.target.checked ? currentLogs.map((l) => l.id) : []
+                          );
+                        }}
+                        className="accent-[#7c3aed]"
+                      />
+                    </th>
+                    <th className="px-3 py-2.5">Student (Name, Mobile, Domain)</th>
+                    <th className="px-3 py-2.5">From → To Mail ID</th>
+                    <th className="px-3 py-2.5">Send Option</th>
+                    <th className="px-3 py-2.5">Delivery &amp; Shareable URL</th>
+                    <th className="px-3 py-2.5">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#eae6f0]">
+                  {currentLogs.map((dispatched) => {
+                    const log =
+                      state.communicationLogs.find((l) => l.id === dispatched.id) ?? dispatched;
+                    const cand =
+                      state.candidates.find((c) => c.id === log.candidateId) ??
+                      dispatchResult.createdCandidates?.find((c) => c.id === log.candidateId);
+                    const stu = cand
+                      ? state.students.find((s) => s.id === cand.studentId)
+                      : state.students.find(
+                          (s) => s.email.toLowerCase() === log.recipientEmail.toLowerCase()
+                        );
+                    const displayName = stu?.fullName ?? log.candidateName;
+                    const displayPhone = stu?.phone || 'Not provided';
+                    const displayDomain = cand?.domain ?? 'Course Assigned';
+                    const mode = sendModes[log.id] ?? 'manual';
+                    const isChecked = selectedLogIds.includes(log.id);
+
+                    const fullInviteUrl = `${window.location.origin}${log.actionLink ?? ''}`;
+                    const gmailUrl = buildGmailComposeUrl({
+                      to: log.recipientEmail,
+                      subject: log.subject,
+                      body: log.bodyPreview,
+                    });
+                    const mailtoUrl = `mailto:${encodeURIComponent(log.recipientEmail)}?subject=${encodeURIComponent(log.subject)}&body=${encodeURIComponent(log.bodyPreview)}`;
+                    return (
+                      <tr key={log.id} className="hover:bg-[#faf7ff]/40">
+                        <td className="px-3 py-3 align-top">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${displayName}`}
+                            checked={isChecked}
+                            onChange={(e) => {
+                              setSelectedLogIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, log.id]
+                                  : prev.filter((id) => id !== log.id)
+                              );
+                            }}
+                            className="accent-[#7c3aed]"
+                          />
+                        </td>
+                        <td className="px-3 py-3 align-top space-y-1">
+                          <div className="font-bold text-[#17131f]">{displayName}</div>
+                          <div className="text-[11px] font-mono text-[#514a59]">
+                            Mobile: {displayPhone}
+                          </div>
+                          <span className="inline-block rounded-md bg-[#faf7ff] border border-[#ded5e9] px-2 py-0.5 text-[10px] font-bold text-[#671eb8]">
+                            {displayDomain}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 font-mono text-[#514a59] align-top">
+                          <span className="text-[11px] font-bold text-[#671eb8] block">
+                            From: {log.senderEmail ?? savedSenders[0]}
+                          </span>
+                          To: {log.recipientEmail}
+                        </td>
+                        <td className="px-3 py-3 align-top">
+                          <div className="inline-flex rounded-lg border border-[#ded5e9] bg-[#faf9fc] p-0.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSendModes((prev) => ({ ...prev, [log.id]: 'auto' }))
+                              }
+                              className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                                mode === 'auto'
+                                  ? 'bg-[#7c3aed] text-white'
+                                  : 'text-[#514a59] hover:text-[#17131f]'
+                              }`}
+                            >
+                              Auto
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSendModes((prev) => ({ ...prev, [log.id]: 'manual' }))
+                              }
+                              className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                                mode === 'manual'
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'text-[#514a59] hover:text-[#17131f]'
+                              }`}
+                            >
+                              Manual
+                            </button>
+                          </div>
+                          <p className="mt-1 text-[10px] text-[#6f6878]">
+                            {mode === 'auto' ? 'Auto via Server Mail' : 'Opens Browser Draft'}
+                          </p>
+                        </td>
+                        <td className="px-3 py-3 space-y-1 max-w-xs align-top">
+                          <StatusBadge
+                            label={log.status}
+                            tone={
+                              log.status.startsWith('SENT VIA') ||
+                              log.status.includes('OPENED IN BROWSER')
+                                ? 'success'
+                                : log.status.includes('READY')
+                                  ? 'violet'
+                                  : 'warning'
+                            }
+                          />
+                          {log.deliveryError && (
+                            <p className="text-[11px] text-amber-800">{log.deliveryError}</p>
+                          )}
+                          <p className="rounded border border-[#eae6f0] bg-[#faf9fc] px-2 py-1 font-mono text-[10px] text-[#514a59] break-all">
+                            {fullInviteUrl}
+                          </p>
+                        </td>
+                        <td className="px-3 py-3 align-top">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <a
-                              href={log.actionLink}
+                              href={gmailUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 rounded-md bg-[#7c3aed] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#671eb8]"
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
                             >
-                              <ExternalLink className="h-3 w-3" />
-                              Open Test (New Tab)
+                              <Mail className="h-3 w-3" />
+                              Gmail Web
                             </a>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
+                            <button
+                              type="button"
+                              onClick={() => copyText(log.id, fullInviteUrl)}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#ded5e9] bg-white px-2.5 py-1 text-[11px] font-bold text-[#17131f] hover:bg-[#f1edf7]"
+                            >
+                              <Copy className="h-3 w-3 text-[#7c3aed]" />
+                              {copiedId === log.id ? 'Copied!' : 'Copy Link'}
+                            </button>
+                            <a
+                              href={mailtoUrl}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#ded5e9] bg-white px-2.5 py-1 text-[11px] font-bold text-[#514a59] hover:bg-[#f1edf7]"
+                            >
+                              <Mail className="h-3 w-3" />
+                              Mail App
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => setEditingLogId(log.id)}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#c4b5fd] bg-[#faf7ff] px-2.5 py-1 text-[11px] font-bold text-[#671eb8] hover:bg-[#f1edf7]"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                              Edit / SMTP
+                            </button>
+                            {log.actionLink && (
+                              <a
+                                href={log.actionLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-md bg-[#7c3aed] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#671eb8]"
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                                Open Test
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              aria-label={`Delete ${displayName}`}
+                              onClick={() =>
+                                setDeleteTarget({
+                                  logId: log.id,
+                                  candidateId: log.candidateId,
+                                  name: displayName,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Delete
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        );
+      })()}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onCancel={() => {
+          if (!deletingBusy) setDeleteTarget(null);
+        }}
+        onConfirm={async () => {
+          if (!deleteTarget || deletingBusy) return;
+          setDeletingBusy(true);
+          try {
+            const target = deleteTarget;
+            await deleteCandidate(target.candidateId, target.name);
+            setDispatchResult((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    createdLogs: prev.createdLogs.filter((l) => l.id !== target.logId),
+                  }
+                : null
+            );
+            setSelectedLogIds((prev) => prev.filter((id) => id !== target.logId));
+            setDeleteTarget(null);
+          } finally {
+            setDeletingBusy(false);
+          }
+        }}
+        title="Delete Student from Portal & List"
+        message={
+          deleteTarget
+            ? `Permanently delete ${deleteTarget.name} from the imported list and database? This removes their Round 1 invite, candidate profile, and logs.`
+            : ''
+        }
+        confirmLabel={deletingBusy ? 'Deleting...' : 'Delete Permanently'}
+        destructive
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDeleteOpen}
+        onCancel={() => {
+          if (!deletingBusy) setConfirmBulkDeleteOpen(false);
+        }}
+        onConfirm={async () => {
+          if (deletingBusy || !dispatchResult || selectedLogIds.length === 0) return;
+          setDeletingBusy(true);
+          try {
+            const logsToDelete = dispatchResult.createdLogs.filter((l) =>
+              selectedLogIds.includes(l.id)
+            );
+            const candidateIds = Array.from(
+              new Set(logsToDelete.map((l) => l.candidateId).filter(Boolean))
+            );
+            await bulkDeleteCandidates(candidateIds);
+            setDispatchResult((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    createdLogs: prev.createdLogs.filter(
+                      (l) => !selectedLogIds.includes(l.id)
+                    ),
+                  }
+                : null
+            );
+            setSelectedLogIds([]);
+            setConfirmBulkDeleteOpen(false);
+          } finally {
+            setDeletingBusy(false);
+          }
+        }}
+        title="Delete Selected Imported Students"
+        message={`Permanently delete ${selectedLogIds.length} selected student(s) from the list and SQLite database?`}
+        confirmLabel={deletingBusy ? 'Deleting...' : `Delete ${selectedLogIds.length} Student(s)`}
+        destructive
+      />
 
       <EmailPreviewModal
         log={state.communicationLogs.find((l) => l.id === editingLogId) ?? null}

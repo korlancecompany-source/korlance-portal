@@ -271,6 +271,7 @@ interface PortalContextValue {
   bulkImportStudentsAndSendRound1: (payload: {
     campaignId: string;
     sendRound1Mail: boolean;
+    prepareOnly?: boolean;
     senderEmail?: string;
     senderPasskey?: string;
     rows: {
@@ -291,6 +292,17 @@ interface PortalContextValue {
     draftCount: number;
     createdLogs: CommunicationLog[];
     createdCandidates: Candidate[];
+  }>;
+  bulkDispatchRound1Mails: (payload: {
+    autoLogIds: string[];
+    manualLogIds: string[];
+    senderEmail?: string;
+    senderPasskey?: string;
+  }) => Promise<{
+    sentCount: number;
+    failedCount: number;
+    manualCount: number;
+    updatedLogs: CommunicationLog[];
   }>;
   recordBrowserActivityEvent: (payload: {
     candidateId: string;
@@ -1080,6 +1092,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     async (payload: {
       campaignId: string;
       sendRound1Mail: boolean;
+      prepareOnly?: boolean;
       senderEmail?: string;
       senderPasskey?: string;
       rows: {
@@ -1107,6 +1120,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           domain: r.courseOrDomain,
         })),
         sendRound1Now: payload.sendRound1Mail,
+        prepareOnly: payload.prepareOnly,
         senderEmail: payload.senderEmail,
         senderPasskey: payload.senderPasskey,
         originUrl: window.location.origin,
@@ -1115,11 +1129,12 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       await refreshBootstrap();
 
       pushToast({
-        title: `Round 1 Links Ready (${res.imported.length} students)`,
-        description:
-          res.dispatchedCount > 0
-            ? `${res.dispatchedCount} invitation email(s) sent live via SMTP.`
-            : `${res.draftCount} invite link(s) generated cleanly — copy or enter sender App Password to send via SMTP.`,
+        title: `Imported ${res.imported.length} Student${res.imported.length === 1 ? '' : 's'}`,
+        description: payload.prepareOnly
+          ? `${res.logs.length} Round 1 link(s) queued — choose Auto or Manual per student and click Send All.`
+          : res.dispatchedCount > 0
+            ? `${res.dispatchedCount} invitation email(s) sent live.`
+            : `${res.draftCount} invite link(s) generated cleanly.`,
         variant: 'success',
       });
 
@@ -1130,6 +1145,47 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         draftCount: res.draftCount,
         createdLogs: res.logs,
         createdCandidates: res.imported.map((item) => item.candidate),
+      };
+    },
+    [pushToast, refreshBootstrap]
+  );
+
+  const bulkDispatchRound1Mails = useCallback(
+    async (payload: {
+      autoLogIds: string[];
+      manualLogIds: string[];
+      senderEmail?: string;
+      senderPasskey?: string;
+    }) => {
+      const res = await apiPost<{
+        ok: boolean;
+        sentCount: number;
+        failedCount: number;
+        manualCount: number;
+        updatedLogs: CommunicationLog[];
+      }>('/communications/bulk-dispatch', payload);
+
+      await refreshBootstrap();
+
+      const parts: string[] = [];
+      if (res.sentCount > 0) parts.push(`${res.sentCount} sent automatically`);
+      if (res.failedCount > 0) parts.push(`${res.failedCount} Auto failed (check SMTP passkey or switch to Manual)`);
+      if (res.manualCount > 0) parts.push(`${res.manualCount} opened as browser draft`);
+
+      pushToast({
+        title:
+          res.failedCount > 0 && res.sentCount === 0 && res.manualCount === 0
+            ? 'Automatic Dispatch Needs Mail Gateway / Passkey'
+            : 'Send All Completed',
+        description: parts.join(' · ') || 'No mails dispatched.',
+        variant: res.failedCount > 0 && res.sentCount === 0 ? 'warning' : 'success',
+      });
+
+      return {
+        sentCount: res.sentCount,
+        failedCount: res.failedCount,
+        manualCount: res.manualCount,
+        updatedLogs: res.updatedLogs,
       };
     },
     [pushToast, refreshBootstrap]
@@ -1453,6 +1509,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       toggleCourseProgramming,
       upsertCourse,
       bulkImportStudentsAndSendRound1,
+      bulkDispatchRound1Mails,
       recordBrowserActivityEvent,
       updateEventReviewStatus,
       updateProctoringRecordReview,
@@ -1518,6 +1575,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       toggleCourseProgramming,
       upsertCourse,
       bulkImportStudentsAndSendRound1,
+      bulkDispatchRound1Mails,
       recordBrowserActivityEvent,
       updateEventReviewStatus,
       updateProctoringRecordReview,

@@ -131,6 +131,7 @@ export async function createCommAndDispatch(params: {
   bodyOverride?: string;
   actionLink?: string;
   actionLabel?: string;
+  skipLiveSend?: boolean;
 }) {
   const tplRow = params.templateKey
     ? (db.prepare('SELECT * FROM email_templates WHERE key = ?').get(params.templateKey) as Row | undefined)
@@ -147,12 +148,20 @@ export async function createCommAndDispatch(params: {
   const subject = interpolateTemplateText(rawSubject, params.vars);
   const bodyPreview = interpolateTemplateText(rawBody, params.vars);
 
-  const mailOutcome = await dispatchCompanyMail({
-    senderEmail: params.senderEmail,
-    to: params.recipientEmail,
-    subject,
-    text: bodyPreview,
-  });
+  const mailOutcome = params.skipLiveSend
+    ? {
+        dispatched: false,
+        transport: 'queued',
+        senderUsed: params.senderEmail?.trim() || 'hr@korlance.in',
+        statusLabel: 'READY IN QUEUE (SELECT AUTO OR MANUAL)',
+        error: undefined as string | undefined,
+      }
+    : await dispatchCompanyMail({
+        senderEmail: params.senderEmail,
+        to: params.recipientEmail,
+        subject,
+        text: bodyPreview,
+      });
 
   const id = makeId('comm');
   const now = new Date().toISOString();
@@ -419,6 +428,7 @@ recruitmentRouter.post('/candidates/bulk-import', requireStaff(['admin', 'hr']),
 
   const actorName = req.auth?.tokenType === 'staff' ? req.auth.name : 'KORLANCE HR';
   const sendRound1Now = req.body?.sendRound1Now !== false;
+  const prepareOnly = Boolean(req.body?.prepareOnly);
   const senderEmail = req.body?.senderEmail ? String(req.body.senderEmail).trim().toLowerCase() : undefined;
   const senderPasskey = req.body?.senderPasskey ? String(req.body.senderPasskey) : undefined;
   const origin = getBaseOrigin(req.body?.originUrl);
@@ -485,6 +495,7 @@ recruitmentRouter.post('/candidates/bulk-import', requireStaff(['admin', 'hr']),
           triggerEvent: 'ASSESSMENT_SCHEDULED',
           actionLink: relativeLink,
           actionLabel: 'Open Round 1 Assessment',
+          skipLiveSend: prepareOnly,
           vars: {
             student_name: resRec.student.fullName,
             application_id: resRec.candidate.applicationId,
@@ -1295,6 +1306,72 @@ recruitmentRouter.patch(
 
     const updated = db.prepare('SELECT * FROM communication_logs WHERE id = ?').get(id) as Row;
     res.json({ log: mapCommunicationLog(updated), mailOutcome });
+  }
+);
+
+// Batch Auto & Manual Dispatch for Imported Student Queue
+recruitmentRouter.post(
+  '/communications/bulk-dispatch',
+  requireStaff(['admin', 'hr']),
+  async (req: AuthenticatedRequest, res) => {
+    const autoLogIds = Array.isArray(req.body?.autoLogIds) ? req.body.autoLogIds.map(String) : [];
+    const manualLogIds = Array.isArray(req.body?.manualLogIds) ? req.body.manualLogIds.map(String) : [];
+    const customSender = req.body?.senderEmail ? String(req.body.senderEmail).trim().toLowerCase() : '';
+    const senderPasskey = req.body?.senderPasskey ? String(req.body.senderPasskey) : undefined;
+    saveSenderPasskeyIfProvided(customSender || undefined, senderPasskey);
+
+    let sentCount = 0;
+    let failedCount = 0;
+    let manualCount = 0;
+    const updatedLogs: unknown[] = [];
+    const now = new Date().toISOString();
+
+    const findStmt = db.prepare('SELECT * FROM communication_logs WHERE id = ?');
+    const updateStmt = db.prepare(
+      'UPDATE communication_logs SET sender_email = ?, status = ?, last_edited_at = ?, delivery_error = ? WHERE id = ?'
+    );
+
+    for (const logId of autoLogIds) {
+      const existing = findStmt.get(logId) as Row | undefined;
+      if (!existing) continue;
+      const senderEmail = customSender || String(existing.sender_email || 'hr@korlance.in');
+      const mailOutcome = await dispatchCompanyMail({
+        senderEmail,
+        to: String(existing.recipient_email),
+        subject: String(existing.subject),
+        text: String(existing.body_preview),
+      });
+      if (mailOutcome.dispatched) sentCount += 1;
+      else failedCount += 1;
+
+      updateStmt.run(
+        mailOutcome.senderUsed || senderEmail,
+        mailOutcome.statusLabel,
+        now,
+        mailOutcome.error || null,
+        logId
+      );
+      const updated = findStmt.get(logId) as Row;
+      updatedLogs.push(mapCommunicationLog(updated));
+    }
+
+    for (const logId of manualLogIds) {
+      const existing = findStmt.get(logId) as Row | undefined;
+      if (!existing) continue;
+      const senderEmail = customSender || String(existing.sender_email || 'hr@korlance.in');
+      manualCount += 1;
+      updateStmt.run(senderEmail, 'OPENED IN BROWSER DRAFT', now, null, logId);
+      const updated = findStmt.get(logId) as Row;
+      updatedLogs.push(mapCommunicationLog(updated));
+    }
+
+    res.json({
+      ok: true,
+      sentCount,
+      failedCount,
+      manualCount,
+      updatedLogs,
+    });
   }
 );
 
