@@ -115,17 +115,22 @@ export const StudentAssessmentInviteEntryPage: React.FC = () => {
     );
   }
 
-  if (assessment.status === 'Draft') {
+  if (assessment.status === 'Draft' || assessment.status === 'Completed') {
     return (
       <div className="min-h-screen bg-[#faf9fc] flex items-center justify-center p-6">
         <div className="w-full max-w-md rounded-2xl border border-[#eae6f0] bg-white p-8 text-center space-y-4 shadow-sm">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-50 border border-amber-200 text-amber-700">
             <AlertCircle className="h-6 w-6" />
           </div>
-          <h1 className="text-base font-extrabold text-[#17131f]">Assessment Not Published Yet</h1>
+          <h1 className="text-base font-extrabold text-[#17131f]">
+            {assessment.status === 'Draft'
+              ? 'Assessment Not Published Yet'
+              : 'Assessment Window Closed'}
+          </h1>
           <p className="text-xs text-[#514a59] leading-relaxed">
-            This assessment ({assessment.title}) is still in Draft state. Please ask HR to publish
-            and share the active invite link.
+            {assessment.status === 'Draft'
+              ? `This assessment (${assessment.title}) is currently in Draft state. Please ask HR/Admin to publish it as Active.`
+              : `This assessment (${assessment.title}) has been closed (Completed). Contact KORLANCE HR if you need assistance.`}
           </p>
           <button
             type="button"

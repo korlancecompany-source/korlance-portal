@@ -52,12 +52,13 @@ export const StudentDashboardPage: React.FC = () => {
     useCurrentStudentData();
 
   const studentCourse = resolveCourseConfig(student.interestedDomain, state.courses);
-  const matchingAssessments = state.assessments.filter(
-    (a) =>
-      (a.status === 'Active' || a.status === 'Scheduled') &&
-      resolveCourseConfig(a.domain, state.courses).id === studentCourse.id
+  const domainAssessments = state.assessments.filter(
+    (a) => resolveCourseConfig(a.domain, state.courses).id === studentCourse.id
   );
-  const round1Assessment = matchingAssessments[0] ?? state.assessments[0];
+  const matchingAssessments = domainAssessments.filter(
+    (a) => a.status === 'Active' || a.status === 'Scheduled'
+  );
+  const round1Assessment = matchingAssessments[0] ?? domainAssessments[0];
   const retestApproved = Boolean(candidate?.retestApproved);
   const round1Submitted =
     !retestApproved &&
@@ -94,9 +95,23 @@ export const StudentDashboardPage: React.FC = () => {
                     ? 'Retest Approved by HR'
                     : round1Submitted
                     ? 'Submitted · Under HR Review'
-                    : 'Ready to Start'
+                    : round1Assessment?.status === 'Draft'
+                    ? 'Draft · Not Published'
+                    : round1Assessment?.status === 'Completed'
+                    ? 'Assessment Closed'
+                    : round1Assessment
+                    ? 'Ready to Start'
+                    : 'Not Assigned'
                 }
-                tone={round1Submitted ? 'success' : 'violet'}
+                tone={
+                  round1Submitted
+                    ? 'success'
+                    : round1Assessment?.status === 'Draft' ||
+                      round1Assessment?.status === 'Completed' ||
+                      !round1Assessment
+                    ? 'warning'
+                    : 'violet'
+                }
                 dot
               />
             </div>
@@ -138,7 +153,14 @@ export const StudentDashboardPage: React.FC = () => {
               </p>
             </div>
           ) : (
-            round1Assessment && (
+            round1Assessment &&
+            (round1Assessment.status === 'Draft' || round1Assessment.status === 'Completed' ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950 font-semibold">
+                {round1Assessment.status === 'Draft'
+                  ? 'Round 1 Assessment is currently in Draft mode (not yet published by Admin).'
+                  : 'Round 1 Assessment window is currently marked Completed / Closed.'}
+              </div>
+            ) : (
               <button
                 type="button"
                 onClick={() =>
@@ -149,7 +171,7 @@ export const StudentDashboardPage: React.FC = () => {
                 <Play className="h-4 w-4" />
                 {retestApproved ? 'Start Approved Round 1 Retest' : 'Start Round 1 Assessment'}
               </button>
-            )
+            ))
           )}
         </section>
 
@@ -707,7 +729,7 @@ export const StudentAssessmentsPage: React.FC = () => {
                   >
                     Submitted · View Status
                   </button>
-                ) : canStart || candidate?.domain === asm.domain ? (
+                ) : canStart ? (
                   <button
                     type="button"
                     onClick={() => navigate(`/student/assessment/${asm.id}/instructions`)}
@@ -721,7 +743,9 @@ export const StudentAssessmentsPage: React.FC = () => {
                       : 'Start Assessment'}
                   </button>
                 ) : (
-                  <StatusBadge label="Draft / Not Open" />
+                  <StatusBadge
+                    label={asm.status === 'Completed' ? 'Assessment Closed' : 'Draft / Not Open'}
+                  />
                 )}
               </div>
             </div>

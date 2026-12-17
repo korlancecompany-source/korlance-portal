@@ -662,39 +662,63 @@ adminRouter.post('/assessments', requireStaff(['admin', 'hr']), (req, res) => {
   res.status(201).json({ assessment: mapAssessment(row) });
 });
 
-adminRouter.put('/assessments/:id', requireStaff(['admin', 'hr']), (req, res) => {
-  const a = req.body;
+const handleUpdateAssessment = (req: AuthenticatedRequest, res: import('express').Response) => {
+  const id = String(req.params.id);
+  const existing = db.prepare('SELECT * FROM assessments WHERE id = ?').get(id) as Row | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Assessment not found.' });
+    return;
+  }
+
+  const a = req.body ?? {};
   db.prepare(
     `UPDATE assessments SET title = ?, description = ?, campaign_id = ?, domain = ?, round = ?, duration_minutes = ?, start_date = ?, end_date = ?, total_questions = ?, total_marks = ?, pass_percentage = ?, negative_marking = ?, negative_mark_value = ?, randomize_questions = ?, randomize_options = ?, allow_question_navigation = ?, review_before_submit = ?, require_fullscreen = ?, require_camera = ?, require_microphone = ?, instructions_json = ?, question_ids_json = ?, status = ? WHERE id = ?`
   ).run(
-    a.title,
-    a.description || '',
-    a.campaignId,
-    a.domain,
-    a.round,
-    Number(a.durationMinutes),
-    a.startDate,
-    a.endDate,
-    Number(a.totalQuestions),
-    Number(a.totalMarks),
-    Number(a.passPercentage),
-    a.negativeMarking ? 1 : 0,
-    Number(a.negativeMarkValue || 0),
-    a.randomizeQuestions ? 1 : 0,
-    a.randomizeOptions ? 1 : 0,
-    a.allowQuestionNavigation ? 1 : 0,
-    a.reviewBeforeSubmit ? 1 : 0,
-    a.requireFullscreen ? 1 : 0,
-    a.requireCamera ? 1 : 0,
-    a.requireMicrophone ? 1 : 0,
-    JSON.stringify(a.instructions || []),
-    JSON.stringify(a.questionIds || []),
-    a.status,
-    String(req.params.id)
+    a.title ?? existing.title,
+    a.description !== undefined ? a.description : existing.description,
+    a.campaignId ?? existing.campaign_id,
+    a.domain ?? existing.domain,
+    a.round ?? existing.round,
+    a.durationMinutes !== undefined ? Number(a.durationMinutes) : Number(existing.duration_minutes),
+    a.startDate ?? existing.start_date,
+    a.endDate ?? existing.end_date,
+    a.totalQuestions !== undefined ? Number(a.totalQuestions) : Number(existing.total_questions),
+    a.totalMarks !== undefined ? Number(a.totalMarks) : Number(existing.total_marks),
+    a.passPercentage !== undefined ? Number(a.passPercentage) : Number(existing.pass_percentage),
+    a.negativeMarking !== undefined ? (a.negativeMarking ? 1 : 0) : Number(existing.negative_marking),
+    a.negativeMarkValue !== undefined
+      ? Number(a.negativeMarkValue || 0)
+      : Number(existing.negative_mark_value || 0),
+    a.randomizeQuestions !== undefined
+      ? (a.randomizeQuestions ? 1 : 0)
+      : Number(existing.randomize_questions),
+    a.randomizeOptions !== undefined
+      ? (a.randomizeOptions ? 1 : 0)
+      : Number(existing.randomize_options),
+    a.allowQuestionNavigation !== undefined
+      ? (a.allowQuestionNavigation ? 1 : 0)
+      : Number(existing.allow_question_navigation),
+    a.reviewBeforeSubmit !== undefined
+      ? (a.reviewBeforeSubmit ? 1 : 0)
+      : Number(existing.review_before_submit),
+    a.requireFullscreen !== undefined
+      ? (a.requireFullscreen ? 1 : 0)
+      : Number(existing.require_fullscreen),
+    a.requireCamera !== undefined ? (a.requireCamera ? 1 : 0) : Number(existing.require_camera),
+    a.requireMicrophone !== undefined
+      ? (a.requireMicrophone ? 1 : 0)
+      : Number(existing.require_microphone),
+    a.instructions !== undefined ? JSON.stringify(a.instructions || []) : String(existing.instructions_json),
+    a.questionIds !== undefined ? JSON.stringify(a.questionIds || []) : String(existing.question_ids_json),
+    a.status ?? existing.status,
+    id
   );
-  const row = db.prepare('SELECT * FROM assessments WHERE id = ?').get(String(req.params.id)) as Row;
+  const row = db.prepare('SELECT * FROM assessments WHERE id = ?').get(id) as Row;
   res.json({ assessment: mapAssessment(row) });
-});
+};
+
+adminRouter.put('/assessments/:id', requireStaff(['admin', 'hr']), handleUpdateAssessment);
+adminRouter.patch('/assessments/:id', requireStaff(['admin', 'hr']), handleUpdateAssessment);
 
 adminRouter.post('/questions/upsert', requireStaff(['admin', 'hr']), (req, res) => {
   const q = req.body;

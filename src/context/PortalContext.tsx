@@ -879,8 +879,20 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (assessment: Assessment) => {
       void apiPatch(`/assessments/${assessment.id}`, assessment)
         .then(() => refreshBootstrap())
-        .then(() => pushToast({ title: 'Assessment Updated', variant: 'success' }))
-        .catch(() => {});
+        .then(() =>
+          pushToast({
+            title: `Assessment Updated -> ${assessment.status}`,
+            description: assessment.title,
+            variant: 'success',
+          })
+        )
+        .catch((err) =>
+          pushToast({
+            title: 'Assessment Update Failed',
+            description: err instanceof Error ? err.message : 'Unable to save assessment changes.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );

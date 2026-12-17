@@ -162,6 +162,32 @@ export const StudentAssessmentInstructionsPage: React.FC = () => {
     );
   }
 
+  if (assessment.status === 'Draft' || assessment.status === 'Completed') {
+    return (
+      <EmptyState
+        title={
+          assessment.status === 'Draft'
+            ? 'Assessment Currently in Draft'
+            : 'Assessment Window Closed'
+        }
+        description={
+          assessment.status === 'Draft'
+            ? `${assessment.title} is unpublished in Draft mode by Admin. Please check back once HR/Admin marks it Active.`
+            : `${assessment.title} has been marked Completed/Closed by Admin.`
+        }
+        action={
+          <button
+            type="button"
+            onClick={() => navigate('/student/assessments')}
+            className="rounded-lg bg-[#7c3aed] px-4 py-2 text-xs font-bold text-white"
+          >
+            Back to Assessments
+          </button>
+        }
+      />
+    );
+  }
+
   const canStart =
     acknowledged &&
     isOnline &&

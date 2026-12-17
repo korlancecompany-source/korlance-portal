@@ -349,7 +349,10 @@ function createStudentAndCandidateRecord(input: {
 function findAssessmentForDomain(domain: string) {
   const rows = db.prepare('SELECT * FROM assessments').all() as Row[];
   const needle = domain.trim().toLowerCase();
+  const isLive = (a: Row) => String(a.status) === 'Active' || String(a.status) === 'Scheduled';
   return (
+    rows.find((a) => isLive(a) && String(a.domain).toLowerCase() === needle) ??
+    rows.find((a) => isLive(a) && String(a.domain).toLowerCase().includes(needle)) ??
     rows.find((a) => String(a.domain).toLowerCase() === needle) ??
     rows.find((a) => String(a.domain).toLowerCase().includes(needle)) ??
     rows[0]

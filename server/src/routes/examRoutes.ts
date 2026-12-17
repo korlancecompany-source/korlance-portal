@@ -52,6 +52,14 @@ examRouter.post('/attempts/start', (req: AuthenticatedRequest, res) => {
     return;
   }
 
+  const asmStatus = String(asmRow.status || 'Active');
+  if (asmStatus === 'Draft' || asmStatus === 'Completed') {
+    res.status(403).json({
+      error: `This assessment is currently ${asmStatus === 'Draft' ? 'in Draft mode (unpublished)' : 'closed (Completed)'} by KORLANCE Admin.`,
+    });
+    return;
+  }
+
   const retestApproved = Boolean(candRow.retest_approved);
   const existingInProgress = db
     .prepare(
