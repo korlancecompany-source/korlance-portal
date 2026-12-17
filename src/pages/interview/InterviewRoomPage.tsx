@@ -57,6 +57,7 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
     activateStudentInvite,
     submitEvaluation,
     updateCandidateStatus,
+    updateInterviewStatus,
     recordBrowserActivityEvent,
     pushToast,
   } = usePortal();
@@ -411,7 +412,21 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
 
   const handleLeaveCall = () => {
     leaveRoom();
-    navigate(isStudentMode ? '/student/interviews' : '/hr/interviews');
+    navigate(
+      isStudentMode
+        ? '/student/interviews'
+        : session.role === 'admin'
+          ? '/admin/interviews'
+          : '/hr/interviews'
+    );
+  };
+
+  const handleCompleteAndLeave = () => {
+    if (!isStudentMode && interview && interview.status !== 'Completed') {
+      updateInterviewStatus(interview.id, 'Completed');
+    }
+    leaveRoom();
+    navigate(session.role === 'admin' ? '/admin/interviews' : '/hr/interviews');
   };
 
   const handleSubmitScorecard = (e: React.FormEvent) => {
@@ -1184,14 +1199,26 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={handleLeaveCall}
-              className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-rose-700"
-            >
-              <PhoneOff className="h-4 w-4" />
-              Leave Interview
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {!isStudentMode && interview.status !== 'Completed' && (
+                <button
+                  type="button"
+                  onClick={handleCompleteAndLeave}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-700"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  Complete &amp; Finish Interview
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleLeaveCall}
+                className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-rose-700"
+              >
+                <PhoneOff className="h-4 w-4" />
+                Leave Interview
+              </button>
+            </div>
           </div>
 
           {/* Transparent Frontend Prototype Notice */}
@@ -1286,7 +1313,12 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
                   <div className="grid grid-cols-3 gap-2">
                     <button
                       type="button"
-                      onClick={() => updateCandidateStatus(candidate.id, 'Final Selected')}
+                      onClick={() => {
+                        updateCandidateStatus(candidate.id, 'Final Selected');
+                        if (interview.status !== 'Completed') {
+                          updateInterviewStatus(interview.id, 'Completed');
+                        }
+                      }}
                       className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-2 font-bold text-white hover:bg-emerald-700"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
@@ -1301,7 +1333,12 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => updateCandidateStatus(candidate.id, 'Rejected')}
+                      onClick={() => {
+                        updateCandidateStatus(candidate.id, 'Rejected');
+                        if (interview.status !== 'Completed') {
+                          updateInterviewStatus(interview.id, 'Completed');
+                        }
+                      }}
                       className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 font-bold text-rose-700"
                     >
                       Reject
@@ -1311,7 +1348,7 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
 
                 {/* Evaluation Scorecard Form */}
                 {existingEvaluation ? (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-1.5">
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-2">
                     <div className="flex items-center justify-between font-bold text-emerald-950">
                       <span className="inline-flex items-center gap-1.5">
                         <CheckCircle2 className="h-4 w-4 text-emerald-600" />
@@ -1320,7 +1357,20 @@ export const InterviewRoomPage: React.FC<{ forceStudentView?: boolean }> = ({
                       <span>{existingEvaluation.averageScore}/10</span>
                     </div>
                     <p className="text-emerald-800">{existingEvaluation.remarks}</p>
-                    <StatusBadge label={existingEvaluation.recommendation} />
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <StatusBadge label={existingEvaluation.recommendation} />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(
+                            `/${session.role === 'admin' ? 'admin' : 'hr'}/candidates/${candidate.id}`
+                          )
+                        }
+                        className="rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-900 hover:bg-emerald-100"
+                      >
+                        View Student Profile
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <form onSubmit={handleSubmitScorecard} className="space-y-3 border-t border-[#eae6f0] pt-3">

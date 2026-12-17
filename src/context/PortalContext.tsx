@@ -197,6 +197,7 @@ interface PortalContextValue {
     senderEmail?: string
   ) => Promise<{ dispatched: boolean; statusLabel: string; error?: string }>;
   purgeAllStudents: () => Promise<void>;
+  restoreDatabaseSnapshot: (snapshot: unknown) => Promise<void>;
 
   // Candidate & Student Actions
   addStudentCandidate: (payload: {
@@ -630,6 +631,36 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       variant: 'success',
     });
   }, [pushToast, refreshBootstrap]);
+
+  const restoreDatabaseSnapshot = useCallback(
+    async (snapshot: unknown) => {
+      try {
+        const res = await apiPost<{
+          ok: boolean;
+          restored: {
+            students: number;
+            candidates: number;
+            interviews: number;
+            evaluations: number;
+          };
+        }>('/admin/backup/restore', { snapshot });
+        await refreshBootstrap();
+        pushToast({
+          title: 'Database Snapshot Restored',
+          description: `Restored ${res.restored.students} student(s), ${res.restored.interviews} interview(s), and ${res.restored.evaluations} scorecard(s).`,
+          variant: 'success',
+        });
+      } catch (err) {
+        pushToast({
+          title: 'Snapshot Restore Failed',
+          description: err instanceof Error ? err.message : 'Invalid snapshot JSON file.',
+          variant: 'error',
+        });
+        throw err;
+      }
+    },
+    [pushToast, refreshBootstrap]
+  );
 
   // Candidate & Student Actions
   const addStudentCandidate = useCallback(
@@ -1301,9 +1332,19 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiPost('/evaluations', payload)
         .then(async () => {
           await refreshBootstrap();
-          pushToast({ title: 'Evaluation Scorecard Saved', variant: 'success' });
+          pushToast({
+            title: 'Evaluation Scorecard Saved & Interview Completed',
+            description: 'Student details and ratings are updated across HR & Admin views.',
+            variant: 'success',
+          });
         })
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Failed to Save Evaluation Scorecard',
+            description: err instanceof Error ? err.message : 'Unable to save scorecard.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -1485,6 +1526,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       saveMailGateway,
       testMailGateway,
       purgeAllStudents,
+      restoreDatabaseSnapshot,
       addStudentCandidate,
       updateStudentProfile,
       updateCandidateStatus,
@@ -1551,6 +1593,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       saveMailGateway,
       testMailGateway,
       purgeAllStudents,
+      restoreDatabaseSnapshot,
       addStudentCandidate,
       updateStudentProfile,
       updateCandidateStatus,

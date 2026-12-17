@@ -84,6 +84,202 @@ adminRouter.post('/admin/students/purge-demo', requireStaff(['admin']), (_req, r
   res.json({ ok: true, message: 'All student/candidate/attempt/interview logs cleared cleanly.' });
 });
 
+adminRouter.post('/admin/backup/restore', requireStaff(['admin', 'hr']), (req, res) => {
+  const payload = req.body?.snapshot ?? req.body ?? {};
+  const students = Array.isArray(payload.students) ? payload.students : [];
+  const candidates = Array.isArray(payload.candidates) ? payload.candidates : [];
+  const interviews = Array.isArray(payload.interviews) ? payload.interviews : [];
+  const evaluations = Array.isArray(payload.evaluations) ? payload.evaluations : [];
+  const activities = Array.isArray(payload.activities) ? payload.activities : [];
+  const communicationLogs = Array.isArray(payload.communicationLogs)
+    ? payload.communicationLogs
+    : [];
+
+  if (students.length === 0 && candidates.length === 0 && interviews.length === 0) {
+    res.status(400).json({ error: 'Uploaded snapshot JSON contains no student, candidate, or interview records.' });
+    return;
+  }
+
+  let restoredStudents = 0;
+  let restoredCandidates = 0;
+  let restoredInterviews = 0;
+  let restoredEvaluations = 0;
+
+  db.exec('BEGIN');
+  try {
+    const insStu = db.prepare(
+      `INSERT OR REPLACE INTO students (id, full_name, email, phone, college, degree, department, academic_year, graduation_year, skills_json, interested_domain, city, portfolio_url, profile_completion, registered_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const s of students) {
+      if (!s?.id || !s?.email) continue;
+      insStu.run(
+        String(s.id),
+        String(s.fullName || 'Student'),
+        String(s.email).toLowerCase(),
+        String(s.phone || ''),
+        String(s.college || ''),
+        String(s.degree || 'B.Tech'),
+        String(s.department || ''),
+        String(s.academicYear || '4th Year'),
+        Number(s.graduationYear || 2027),
+        JSON.stringify(Array.isArray(s.skills) ? s.skills : []),
+        String(s.interestedDomain || 'Full Stack Web Development'),
+        String(s.city || 'India'),
+        s.portfolioUrl ? String(s.portfolioUrl) : null,
+        Number(s.profileCompletion ?? 85),
+        String(s.registeredAt || new Date().toISOString())
+      );
+      restoredStudents += 1;
+    }
+
+    const insCand = db.prepare(
+      `INSERT OR REPLACE INTO candidates (id, application_id, student_id, campaign_id, campaign_name, domain, registration_date, current_round, assessment_status, selection_status, assigned_hr_id, round1_score, round1_max_score, round2_unlocked, round2_status, technical_evaluation_status, hr_evaluation_status, final_decision, documents_json, notes_json, retest_approved, retest_count, last_joined_at, invite_token)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const c of candidates) {
+      if (!c?.id || !c?.studentId || !c?.applicationId) continue;
+      insCand.run(
+        String(c.id),
+        String(c.applicationId),
+        String(c.studentId),
+        String(c.campaignId || 'cmp-01'),
+        String(c.campaignName || 'KORLANCE Winter Cohort'),
+        String(c.domain || 'Full Stack Web Development'),
+        String(c.registrationDate || new Date().toISOString().slice(0, 10)),
+        String(c.currentRound || 'Application Review'),
+        String(c.assessmentStatus || 'Not Assigned'),
+        String(c.selectionStatus || 'Registered'),
+        String(c.assignedHrId || 'usr-hr-1'),
+        c.round1Score !== undefined && c.round1Score !== null ? Number(c.round1Score) : null,
+        c.round1MaxScore !== undefined && c.round1MaxScore !== null ? Number(c.round1MaxScore) : null,
+        c.round2Unlocked ? 1 : 0,
+        String(c.round2Status || 'Pending'),
+        String(c.technicalEvaluationStatus || 'Pending'),
+        String(c.hrEvaluationStatus || 'Pending'),
+        String(c.finalDecision || 'Pending'),
+        JSON.stringify(Array.isArray(c.documents) ? c.documents : []),
+        JSON.stringify(Array.isArray(c.notes) ? c.notes : []),
+        c.retestApproved ? 1 : 0,
+        Number(c.retestCount || 0),
+        c.lastJoinedAt ? String(c.lastJoinedAt) : null,
+        String(c.inviteToken || makeId('inv'))
+      );
+      restoredCandidates += 1;
+    }
+
+    const insIv = db.prepare(
+      `INSERT OR REPLACE INTO interviews (id, candidate_id, candidate_name, application_id, domain, round, interviewer_id, interviewer_name, date, time, meeting_link, status, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const iv of interviews) {
+      if (!iv?.id || !iv?.candidateId) continue;
+      insIv.run(
+        String(iv.id),
+        String(iv.candidateId),
+        String(iv.candidateName || 'Candidate'),
+        String(iv.applicationId || ''),
+        String(iv.domain || ''),
+        String(iv.round || 'HR Interview'),
+        String(iv.interviewerId || 'usr-hr-1'),
+        String(iv.interviewerName || 'KORLANCE HR'),
+        String(iv.date || new Date().toISOString().slice(0, 10)),
+        String(iv.time || '10:00 AM'),
+        String(iv.meetingLink || ''),
+        String(iv.status || 'Scheduled'),
+        iv.notes ? String(iv.notes) : ''
+      );
+      restoredInterviews += 1;
+    }
+
+    const insEv = db.prepare(
+      `INSERT OR REPLACE INTO evaluations (id, interview_id, candidate_id, evaluator_id, evaluator_name, round, scores_json, average_score, remarks, recommendation, submitted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const ev of evaluations) {
+      if (!ev?.id || !ev?.candidateId) continue;
+      insEv.run(
+        String(ev.id),
+        String(ev.interviewId || ''),
+        String(ev.candidateId),
+        String(ev.evaluatorId || 'usr-hr-1'),
+        String(ev.evaluatorName || 'KORLANCE HR'),
+        String(ev.round || 'HR Interview'),
+        JSON.stringify(ev.scores || {}),
+        Number(ev.averageScore || 8),
+        String(ev.remarks || ''),
+        String(ev.recommendation || 'Recommended'),
+        String(ev.submittedAt || new Date().toISOString())
+      );
+      restoredEvaluations += 1;
+    }
+
+    const insAct = db.prepare(
+      `INSERT OR IGNORE INTO activity_events (id, candidate_id, student_id, campaign_id, assessment_id, type, title, description, timestamp, actor, category, source_type, review_status, admin_remarks)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const a of activities) {
+      if (!a?.id || !a?.candidateId) continue;
+      insAct.run(
+        String(a.id),
+        String(a.candidateId),
+        String(a.studentId || ''),
+        a.campaignId ? String(a.campaignId) : null,
+        a.assessmentId ? String(a.assessmentId) : null,
+        String(a.type || 'RESTORED'),
+        String(a.title || ''),
+        String(a.description || ''),
+        String(a.timestamp || new Date().toISOString()),
+        String(a.actor || 'System'),
+        String(a.category || 'Informational'),
+        String(a.sourceType || 'user_action'),
+        String(a.reviewStatus || 'Cleared'),
+        a.adminRemarks ? String(a.adminRemarks) : null
+      );
+    }
+
+    const insComm = db.prepare(
+      `INSERT OR IGNORE INTO communication_logs (id, candidate_id, candidate_name, sender_email, recipient_email, template_name, rule_name, trigger_event, subject, body_preview, action_link, action_label, status, created_at, delivery_error)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const l of communicationLogs) {
+      if (!l?.id || !l?.candidateId) continue;
+      insComm.run(
+        String(l.id),
+        String(l.candidateId),
+        String(l.candidateName || ''),
+        String(l.senderEmail || 'hr@korlance.in'),
+        String(l.recipientEmail || ''),
+        String(l.templateName || 'Communication'),
+        String(l.ruleName || 'Restored'),
+        String(l.trigger || 'ASSESSMENT_SCHEDULED'),
+        String(l.subject || ''),
+        String(l.bodyPreview || ''),
+        l.actionLink ? String(l.actionLink) : null,
+        l.actionLabel ? String(l.actionLabel) : null,
+        String(l.status || 'SAVED DRAFT'),
+        String(l.createdAt || new Date().toISOString()),
+        l.deliveryError ? String(l.deliveryError) : null
+      );
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  res.json({
+    ok: true,
+    restored: {
+      students: restoredStudents,
+      candidates: restoredCandidates,
+      interviews: restoredInterviews,
+      evaluations: restoredEvaluations,
+    },
+  });
+});
+
 // 2. Multi-Sender Company SMTP Accounts & Passkey Vault (Admin & HR)
 adminRouter.get('/smtp', requireStaff(['admin', 'hr']), (_req, res) => {
   const rows = db

@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Upload,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -48,6 +49,7 @@ export const SettingsPage: React.FC = () => {
     saveMailGateway,
     testMailGateway,
     purgeAllStudents,
+    restoreDatabaseSnapshot,
     pushToast,
   } = usePortal();
 
@@ -117,6 +119,23 @@ export const SettingsPage: React.FC = () => {
     a.click();
     URL.revokeObjectURL(url);
     pushToast({ title: 'Demo JSON snapshot exported', variant: 'success' });
+  };
+
+  const handleRestoreSnapshot = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      await restoreDatabaseSnapshot(parsed);
+    } catch (err) {
+      pushToast({
+        title: 'Invalid Backup File',
+        description: err instanceof Error ? err.message : 'Unable to read backup JSON.',
+        variant: 'error',
+      });
+    }
   };
 
   return (
@@ -933,11 +952,22 @@ export const SettingsPage: React.FC = () => {
 
       {tab === 'data' && (
         <div className="rounded-xl border border-[#eae6f0] bg-white p-6 space-y-4 max-w-2xl text-xs">
-          <h2 className="text-sm font-bold text-[#17131f]">SQLite Database &amp; Clean-Slate Controls</h2>
+          <h2 className="text-sm font-bold text-[#17131f]">SQLite Database &amp; Backup Controls</h2>
           <p className="text-[#514a59]">
             All Admin/HR accounts, SMTP settings, 19 course templates, student attempts, retests,
-            and interviews are stored persistently in SQLite (<span className="font-mono">server/data/korlance.db</span>).
+            interviews, and scorecards are stored in SQLite (<span className="font-mono">server/data/korlance.db</span>).
           </p>
+          {state.settings.ephemeralRenderStorage && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-amber-950 space-y-1">
+              <p className="font-bold">Render Free Plan Ephemeral Disk Notice</p>
+              <p className="leading-relaxed">
+                This deployment is running on a Render Free container without a persistent disk.
+                When Render sleeps after inactivity or redeploys, local SQLite resets. Export a JSON
+                backup below before ending a session (or switch Render to <code>starter</code> +
+                Persistent Disk in <code>render.yaml</code> for automatic 24/7 cloud storage).
+              </p>
+            </div>
+          )}
           <div className="flex flex-wrap gap-3">
             <button
               type="button"
@@ -945,8 +975,18 @@ export const SettingsPage: React.FC = () => {
               className="inline-flex items-center gap-2 rounded-lg border border-[#ded5e9] bg-white px-4 py-2 font-bold text-[#17131f] hover:bg-[#f1edf7]"
             >
               <Download className="h-4 w-4 text-[#7c3aed]" />
-              Export Database Snapshot (JSON)
+              Export Backup Snapshot (.json)
             </button>
+            <label className="cursor-pointer inline-flex items-center gap-2 rounded-lg border border-[#c4b5fd] bg-[#faf7ff] px-4 py-2 font-bold text-[#671eb8] hover:bg-[#f1edf7]">
+              <Upload className="h-4 w-4" />
+              Restore Backup (.json)
+              <input
+                type="file"
+                accept=".json,application/json"
+                onChange={(e) => void handleRestoreSnapshot(e)}
+                className="hidden"
+              />
+            </label>
             <button
               type="button"
               onClick={() => setConfirmPurgeOpen(true)}

@@ -54,6 +54,7 @@ export function getSettingsObject() {
     resendFromEmail: 'onboarding@resend.dev',
     ...safeParsed,
     hasResendKey: Boolean(encryptedResendApiKey),
+    ephemeralRenderStorage: Boolean(process.env.RENDER) && !process.env.RENDER_PERSISTENT_DISK,
     senderEmails: smtpEmails.length > 0 ? smtpEmails : (parsed.senderEmails as string[]) || ['hr@korlance.in'],
   };
 }

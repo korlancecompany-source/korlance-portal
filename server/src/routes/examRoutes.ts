@@ -430,7 +430,7 @@ examRouter.post('/attempts/:id/submit', async (req: AuthenticatedRequest, res) =
   );
 
   db.prepare(
-    `UPDATE candidates SET assessment_status = ?, selection_status = CASE WHEN selection_status IN ('Registered', 'In Progress', 'Invited') THEN 'Assessment Submitted' ELSE selection_status END, current_round = 'Round 1 Evaluation Pending', round1_score = ?, round1_max_score = ? WHERE id = ?`
+    `UPDATE candidates SET assessment_status = ?, selection_status = CASE WHEN selection_status IN ('Registered', 'Assessment Scheduled', 'Round 1 In Progress', 'In Progress', 'Invited') THEN 'Round 1 Completed' ELSE selection_status END, current_round = 'Round 1 Evaluation Pending', round1_score = ?, round1_max_score = ? WHERE id = ?`
   ).run(
     terminated ? 'Auto Submitted' : 'Submitted',
     graded.score,

@@ -1,13 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, FileText, Mail, ShieldCheck, Trash2, UserCheck } from 'lucide-react';
+import { ArrowLeft, Calendar, FileText, Mail, ShieldCheck, Trash2, UserCheck, Video } from 'lucide-react';
 import { ConfirmDialog } from '@/components/shared/Modal';
 import { EmptyState } from '@/components/shared/EmptyState';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { usePortal } from '@/context/PortalContext';
 import { SelectionStatus } from '@/types/portal';
-import { formatDate, formatDateTime } from '@/utils/format';
+import { formatDate, formatDateTime, formatTime12 } from '@/utils/format';
 
 const STATUS_OPTIONS: SelectionStatus[] = [
   'Registered',
@@ -23,9 +23,12 @@ const STATUS_OPTIONS: SelectionStatus[] = [
   'Rejected',
 ];
 
-export const CandidateProfilePage: React.FC = () => {
+export const CandidateProfilePage: React.FC<{ roleScope?: 'admin' | 'hr' }> = ({
+  roleScope = 'admin',
+}) => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const baseRoute = roleScope === 'hr' ? '/hr' : '/admin';
   const {
     state,
     updateCandidateStatus,
@@ -61,6 +64,12 @@ export const CandidateProfilePage: React.FC = () => {
     [candidate, state.evaluations]
   );
 
+  const candidateInterviews = useMemo(
+    () =>
+      candidate ? state.interviews.filter((i) => i.candidateId === candidate.id) : [],
+    [candidate, state.interviews]
+  );
+
   if (!candidate || !student) {
     return (
       <EmptyState
@@ -69,7 +78,7 @@ export const CandidateProfilePage: React.FC = () => {
         action={
           <button
             type="button"
-            onClick={() => navigate('/admin/candidates')}
+            onClick={() => navigate(`${baseRoute}/candidates`)}
             className="rounded-lg bg-[#7c3aed] px-4 py-2 text-xs font-bold text-white"
           >
             Return to Candidates
@@ -85,15 +94,15 @@ export const CandidateProfilePage: React.FC = () => {
         title={student.fullName}
         subtitle={`${candidate.applicationId} · ${candidate.domain} · ${candidate.campaignName}`}
         breadcrumbs={[
-          { label: 'Admin', to: '/admin/dashboard' },
-          { label: 'Candidates', to: '/admin/candidates' },
+          { label: roleScope === 'hr' ? 'HR' : 'Admin', to: `${baseRoute}/dashboard` },
+          { label: 'Candidates', to: `${baseRoute}/candidates` },
           { label: candidate.applicationId },
         ]}
         actions={
           <>
             <button
               type="button"
-              onClick={() => navigate('/admin/candidates')}
+              onClick={() => navigate(`${baseRoute}/candidates`)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#ded5e9] bg-white px-3 py-2 text-xs font-bold text-[#514a59]"
             >
               <ArrowLeft className="h-4 w-4" />
@@ -273,9 +282,9 @@ export const CandidateProfilePage: React.FC = () => {
               Documents &amp; Evidence
             </h2>
             <div className="space-y-2.5">
-              {candidate.documents.map((doc) => (
+              {candidate.documents.map((doc, idx) => (
                 <div
-                  key={doc.id}
+                  key={doc.id || `${doc.name}-${idx}`}
                   className="flex items-center justify-between gap-2 rounded-lg border border-[#eae6f0] bg-[#faf9fc] p-3"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
@@ -283,11 +292,11 @@ export const CandidateProfilePage: React.FC = () => {
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-[#17131f] truncate">{doc.name}</p>
                       <p className="text-[11px] text-[#6f6878]">
-                        {doc.type} · {doc.sizeLabel}
+                        {doc.type ?? 'Resume'} · {doc.sizeLabel ?? 'PDF'}
                       </p>
                     </div>
                   </div>
-                  <StatusBadge label={doc.verificationStatus} />
+                  <StatusBadge label={doc.verificationStatus ?? 'Verified'} />
                 </div>
               ))}
             </div>
@@ -348,6 +357,43 @@ export const CandidateProfilePage: React.FC = () => {
         <section className="rounded-xl border border-[#eae6f0] bg-white p-5 space-y-5">
           <div>
             <h2 className="text-sm font-bold text-[#17131f] mb-3 flex items-center gap-2">
+              <Calendar className="h-4 w-4 text-[#7c3aed]" />
+              Round 2 Interviews ({candidateInterviews.length})
+            </h2>
+            {candidateInterviews.length === 0 ? (
+              <p className="text-xs text-[#6f6878]">No Round 2 video interviews scheduled yet.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {candidateInterviews.map((iv) => (
+                  <div
+                    key={iv.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#eae6f0] bg-[#faf9fc] p-3 text-xs"
+                  >
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-[#17131f]">{iv.round}</span>
+                        <StatusBadge label={iv.status} dot />
+                      </div>
+                      <p className="text-[#514a59] mt-0.5">
+                        {iv.date} · {formatTime12(iv.time)} IST · Interviewer: {iv.interviewerName}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`${baseRoute}/interview-room/${iv.id}`)}
+                      className="inline-flex items-center gap-1 rounded-md bg-[#7c3aed] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#671eb8]"
+                    >
+                      <Video className="h-3.5 w-3.5" />
+                      {iv.status === 'Completed' ? 'View Room' : 'Join Room'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="border-t border-[#eae6f0] pt-4">
+            <h2 className="text-sm font-bold text-[#17131f] mb-3 flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-[#7c3aed]" />
               Interview Scorecards ({evaluations.length})
             </h2>
@@ -360,16 +406,25 @@ export const CandidateProfilePage: React.FC = () => {
                 {evaluations.map((ev) => (
                   <div
                     key={ev.id}
-                    className="rounded-lg border border-[#eae6f0] bg-[#faf9fc] p-3.5 text-xs space-y-1.5"
+                    className="rounded-lg border border-[#eae6f0] bg-[#faf9fc] p-3.5 text-xs space-y-2"
                   >
                     <div className="flex items-center justify-between">
                       <span className="font-bold text-[#17131f]">{ev.round}</span>
                       <StatusBadge label={ev.recommendation} />
                     </div>
                     <p className="text-[#514a59]">
-                      Average Score: <strong>{ev.averageScore}/10</strong> · By {ev.evaluatorName}
+                      Average Score: <strong className="text-[#671eb8]">{ev.averageScore}/10</strong>{' '}
+                      · By {ev.evaluatorName}
                     </p>
-                    <p className="text-[#514a59] italic">"{ev.remarks}"</p>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-[11px] text-[#514a59]">
+                      <span>Technical: <strong>{ev.scores.technicalKnowledge}/10</strong></span>
+                      <span>Problem Solving: <strong>{ev.scores.problemSolving}/10</strong></span>
+                      <span>Communication: <strong>{ev.scores.communication}/10</strong></span>
+                      <span>Project Depth: <strong>{ev.scores.projectUnderstanding}/10</strong></span>
+                      <span>Domain Fit: <strong>{ev.scores.domainKnowledge}/10</strong></span>
+                      <span>Confidence: <strong>{ev.scores.confidenceClarity}/10</strong></span>
+                    </div>
+                    <p className="text-[#514a59] italic">&ldquo;{ev.remarks}&rdquo;</p>
                   </div>
                 ))}
               </div>
@@ -422,7 +477,7 @@ export const CandidateProfilePage: React.FC = () => {
           try {
             await deleteCandidate(candidate.id, student.fullName);
             setConfirmDeleteOpen(false);
-            navigate('/admin/candidates');
+            navigate(`${baseRoute}/candidates`);
           } finally {
             setDeletingBusy(false);
           }

@@ -12,8 +12,8 @@ const TONE_CLASSES: Record<BadgeTone, string> = {
   info: 'bg-sky-50 text-sky-800 border-sky-200',
 };
 
-function inferTone(value: string): BadgeTone {
-  const v = value.toLowerCase();
+function inferTone(value?: string | null): BadgeTone {
+  const v = String(value ?? '').toLowerCase();
   if (
     v.includes('final selected') ||
     v.includes('strongly recommended') ||
@@ -72,7 +72,7 @@ function inferTone(value: string): BadgeTone {
 }
 
 interface StatusBadgeProps {
-  label: string;
+  label?: string | null;
   tone?: BadgeTone;
   className?: string;
   dot?: boolean;
@@ -84,7 +84,8 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
   className,
   dot = false,
 }) => {
-  const resolved = tone ?? inferTone(label);
+  const safeLabel = label ?? 'Pending';
+  const resolved = tone ?? inferTone(safeLabel);
   return (
     <span
       className={cn(
@@ -106,7 +107,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
           )}
         />
       )}
-      {label}
+      {safeLabel}
     </span>
   );
 };

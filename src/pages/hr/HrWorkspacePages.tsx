@@ -20,13 +20,14 @@ import { Modal } from '@/components/shared/Modal';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { usePortal } from '@/context/PortalContext';
-import { Candidate, SelectionStatus } from '@/types/portal';
+import { Candidate } from '@/types/portal';
 import { formatDateTime, formatTime12, TIME_SLOTS_12H } from '@/utils/format';
 
 export const HrDashboardPage: React.FC = () => {
   const {
     state,
     session,
+    updateCandidateStatus,
     unlockRound2AndSchedule,
     reviewRetestRequest,
     shareAssessmentLink,
@@ -54,11 +55,18 @@ export const HrDashboardPage: React.FC = () => {
   }, [session.userId, state.candidates]);
 
   const requiringReview = assignedCandidates.filter((c) =>
-    ['Registered', 'Round 1 Completed', 'Assessment Scheduled'].includes(c.selectionStatus)
+    ['Registered', 'Round 1 Completed', 'Assessment Scheduled', 'Assessment Submitted'].includes(
+      c.selectionStatus
+    )
   );
   const shortlisted = assignedCandidates.filter((c) => c.round2Unlocked);
-  const upcomingInterviews = state.interviews.filter((i) => i.status === 'Scheduled');
-  const pendingFeedback = state.interviews.filter((i) => i.status !== 'Completed');
+  const upcomingInterviews = state.interviews.filter((i) =>
+    ['Scheduled', 'Pending', 'Rescheduled'].includes(i.status)
+  );
+  const completedInterviews = state.interviews.filter((i) => i.status === 'Completed');
+  const pendingFeedback = state.interviews.filter(
+    (i) => i.status !== 'Completed' && i.status !== 'Cancelled'
+  );
 
   const handleConfirmUnlockAndSchedule = (e: React.FormEvent) => {
     e.preventDefault();
@@ -333,39 +341,144 @@ export const HrDashboardPage: React.FC = () => {
             <Mail className="h-4 w-4 text-[#7c3aed]" />
           </div>
           <div className="space-y-2.5">
-            {upcomingInterviews.map((iv) => (
-              <div
-                key={iv.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#eae6f0] bg-[#faf9fc] p-3 text-xs"
-              >
-                <div>
-                  <p className="font-bold text-[#17131f]">
-                    {iv.candidateName} ({iv.domain})
-                  </p>
-                  <p className="text-[#6f6878] font-mono text-[11px]">
-                    {iv.round} · {iv.date} · {formatTime12(iv.time)} IST
-                  </p>
+              {upcomingInterviews.length === 0 && completedInterviews.length === 0 && (
+                <p className="rounded-lg border border-dashed border-[#ded5e9] bg-[#faf9fc] p-4 text-xs text-[#6f6878]">
+                  No Round 2 video interviews scheduled yet. Unlock Round 2 from a candidate card to
+                  schedule and generate a call link.
+                </p>
+              )}
+              {upcomingInterviews.map((iv) => (
+                <div
+                  key={iv.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#eae6f0] bg-[#faf9fc] p-3 text-xs"
+                >
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/hr/candidates/${iv.candidateId}`)}
+                      className="font-bold text-[#17131f] hover:text-[#7c3aed] text-left"
+                    >
+                      {iv.candidateName} ({iv.domain})
+                    </button>
+                    <p className="text-[#6f6878] font-mono text-[11px]">
+                      {iv.round} · {iv.date} · {formatTime12(iv.time)} IST
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => shareInterviewLink(iv.candidateId, iv.id)}
+                      className="rounded-md border border-[#ded5e9] bg-white px-2.5 py-1 text-[11px] font-bold text-[#514a59] hover:bg-[#f1edf7]"
+                    >
+                      Share Link
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/hr/interview-room/${iv.id}`)}
+                      className="inline-flex items-center gap-1 rounded-md bg-[#7c3aed] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#671eb8]"
+                    >
+                      <Video className="h-3 w-3" />
+                      Join Room
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => shareInterviewLink(iv.candidateId, iv.id)}
-                    className="rounded-md border border-[#ded5e9] bg-white px-2.5 py-1 text-[11px] font-bold text-[#514a59] hover:bg-[#f1edf7]"
-                  >
-                    Share Link
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/hr/interview-room/${iv.id}`)}
-                    className="inline-flex items-center gap-1 rounded-md bg-[#7c3aed] px-3 py-1 text-[11px] font-bold text-white hover:bg-[#671eb8]"
-                  >
-                    <Video className="h-3 w-3" />
-                    Join Room
-                  </button>
-                </div>
-              </div>
-            ))}
+              ))}
           </div>
+
+          {completedInterviews.length > 0 && (
+            <div className="border-t border-[#eae6f0] pt-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-800">
+                  Completed Interviews &amp; Student Details ({completedInterviews.length})
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => navigate('/hr/interviews')}
+                  className="text-[11px] font-bold text-[#7c3aed] hover:underline"
+                >
+                  Open All Scorecards
+                </button>
+              </div>
+              <div className="space-y-2.5">
+                {completedInterviews.map((iv) => {
+                  const cand = state.candidates.find((c) => c.id === iv.candidateId);
+                  const stu = cand
+                    ? state.students.find((s) => s.id === cand.studentId)
+                    : undefined;
+                  const ev = state.evaluations.find(
+                    (e) => e.interviewId === iv.id || e.candidateId === iv.candidateId
+                  );
+                  return (
+                    <div
+                      key={iv.id}
+                      className="rounded-lg border border-emerald-200 bg-emerald-50/40 p-3 text-xs space-y-2"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/hr/candidates/${iv.candidateId}`)}
+                              className="font-bold text-[#17131f] hover:text-[#7c3aed]"
+                            >
+                              {stu?.fullName ?? iv.candidateName}
+                            </button>
+                            <span className="font-mono text-[11px] text-[#671eb8]">
+                              ({iv.applicationId})
+                            </span>
+                            {cand && <StatusBadge label={cand.selectionStatus} dot />}
+                          </div>
+                          <p className="text-[#514a59] mt-0.5">
+                            {iv.domain} · {stu?.email ?? '—'} · {stu?.phone ?? 'Not provided'}
+                          </p>
+                          <p className="text-[#6f6878] text-[11px] mt-0.5">
+                            {iv.round} completed · {iv.date} {formatTime12(iv.time)} IST · R1:{' '}
+                            <strong>
+                              {cand?.round1Score !== undefined
+                                ? `${cand.round1Score}/${cand.round1MaxScore}`
+                                : 'Pending'}
+                            </strong>
+                            {ev && (
+                              <>
+                                {' '}
+                                · Scorecard:{' '}
+                                <strong className="text-emerald-800">
+                                  {ev.averageScore}/10 ({ev.recommendation})
+                                </strong>
+                              </>
+                            )}
+                          </p>
+                          {ev?.remarks && (
+                            <p className="text-[#514a59] italic text-[11px] mt-0.5">
+                              &ldquo;{ev.remarks}&rdquo;
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/hr/candidates/${iv.candidateId}`)}
+                            className="rounded-md border border-[#ded5e9] bg-white px-2.5 py-1 text-[11px] font-bold text-[#17131f] hover:bg-[#f1edf7]"
+                          >
+                            View Profile
+                          </button>
+                          {cand && cand.selectionStatus !== 'Final Selected' && (
+                            <button
+                              type="button"
+                              onClick={() => updateCandidateStatus(cand.id, 'Final Selected')}
+                              className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                            >
+                              Final Select
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="border-t border-[#eae6f0] pt-4 space-y-2.5">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#6f6878]">
@@ -480,7 +593,7 @@ export const HrShortlistingPage: React.FC = () => {
     shareInterviewLink,
   } = usePortal();
   const navigate = useNavigate();
-  const [filterStatus, setFilterStatus] = useState<'All' | SelectionStatus>('All');
+  const [filterStatus, setFilterStatus] = useState<string>('All');
   const [noteMap, setNoteMap] = useState<Record<string, string>>({});
 
   const [unlockModalCandidate, setUnlockModalCandidate] = useState<Candidate | null>(null);
@@ -494,20 +607,20 @@ export const HrShortlistingPage: React.FC = () => {
   );
 
   const rows = useMemo(() => {
-    return state.candidates.filter((c) =>
-      filterStatus === 'All'
-        ? [
-            'Registered',
-            'Assessment Scheduled',
-            'Round 1 Completed',
-            'Shortlisted',
-            'Selected for Round 2',
-            'HR Interview Scheduled',
-            'Technical Interview Scheduled',
-            'On Hold',
-          ].includes(c.selectionStatus)
-        : c.selectionStatus === filterStatus
-    );
+    return state.candidates.filter((c) => {
+      if (filterStatus === 'All') return true;
+      if (filterStatus === 'Interview Scheduled') {
+        return [
+          'Interview Scheduled',
+          'HR Interview Scheduled',
+          'Technical Interview Scheduled',
+        ].includes(c.selectionStatus);
+      }
+      if (filterStatus === 'Round 1 Completed') {
+        return c.selectionStatus === 'Round 1 Completed' || (c.selectionStatus as string) === 'Assessment Submitted';
+      }
+      return c.selectionStatus === filterStatus;
+    });
   }, [filterStatus, state.candidates]);
 
   const handleConfirmUnlockAndSchedule = (e: React.FormEvent) => {
@@ -540,7 +653,10 @@ export const HrShortlistingPage: React.FC = () => {
             'Round 1 Completed',
             'Shortlisted',
             'Selected for Round 2',
+            'Interview Scheduled',
+            'Final Selected',
             'On Hold',
+            'Rejected',
           ] as const
         ).map((tab) => (
           <button
@@ -570,6 +686,7 @@ export const HrShortlistingPage: React.FC = () => {
           const interview = state.interviews.find(
             (i) => i.candidateId === cand.id && i.status !== 'Cancelled'
           );
+          const latestEval = state.evaluations.find((e) => e.candidateId === cand.id);
 
           return (
             <div
@@ -582,7 +699,13 @@ export const HrShortlistingPage: React.FC = () => {
                     <span className="font-mono text-xs font-bold text-[#671eb8]">
                       {cand.applicationId}
                     </span>
-                    <h3 className="text-sm font-bold text-[#17131f]">{stu.fullName}</h3>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/hr/candidates/${cand.id}`)}
+                      className="text-sm font-bold text-[#17131f] hover:text-[#7c3aed]"
+                    >
+                      {stu.fullName}
+                    </button>
                     <StatusBadge label={cand.selectionStatus} dot />
                     <StatusBadge
                       label={cand.round2Unlocked ? 'Round 2 Unlocked' : 'Round 2 Locked'}
@@ -590,7 +713,7 @@ export const HrShortlistingPage: React.FC = () => {
                     />
                   </div>
                   <p className="mt-1 text-xs text-[#514a59]">
-                    {cand.domain} · {stu.college} · Confidential Round 1 Marks:{' '}
+                    {cand.domain} · {stu.college} · {stu.email} · {stu.phone} · Confidential Round 1 Marks:{' '}
                     <strong className="text-[#671eb8]">
                       {pct !== null
                         ? `${cand.round1Score}/${cand.round1MaxScore} (${pct}%)`
@@ -611,7 +734,13 @@ export const HrShortlistingPage: React.FC = () => {
                     )}
                     {interview && (
                       <span className="ml-2 font-mono text-[11px] text-[#514a59]">
-                        · Scheduled: {interview.date} {formatTime12(interview.time)} IST
+                        · {interview.round} ({interview.status}): {interview.date}{' '}
+                        {formatTime12(interview.time)} IST
+                      </span>
+                    )}
+                    {latestEval && (
+                      <span className="ml-2 text-[11px] font-bold text-emerald-700">
+                        · Interview Scorecard: {latestEval.averageScore}/10 ({latestEval.recommendation})
                       </span>
                     )}
                   </p>
@@ -659,7 +788,23 @@ export const HrShortlistingPage: React.FC = () => {
                       onClick={() => navigate(`/hr/interview-room/${interview.id}`)}
                       className="inline-flex items-center gap-1 rounded-lg bg-[#130a24] px-3 py-1.5 text-xs font-bold text-white"
                     >
-                      Join Room
+                      {interview.status === 'Completed' ? 'View Room' : 'Join Room'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/hr/candidates/${cand.id}`)}
+                    className="rounded-lg border border-[#ded5e9] bg-white px-3 py-1.5 text-xs font-bold text-[#17131f] hover:bg-[#f1edf7]"
+                  >
+                    Full Profile
+                  </button>
+                  {cand.selectionStatus !== 'Final Selected' && (
+                    <button
+                      type="button"
+                      onClick={() => updateCandidateStatus(cand.id, 'Final Selected')}
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                    >
+                      Final Select
                     </button>
                   )}
                   <button

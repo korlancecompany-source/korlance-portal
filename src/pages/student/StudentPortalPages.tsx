@@ -239,14 +239,21 @@ export const StudentDashboardPage: React.FC = () => {
               Locked Until HR Unlocks Round 2
             </button>
           ) : nextInterview ? (
-            <button
-              type="button"
-              onClick={() => navigate(`/student/interview-room/${nextInterview.id}`)}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-700"
-            >
-              <Video className="h-4 w-4" />
-              Join Round 2 Video Interview
-            </button>
+            nextInterview.status === 'Completed' ? (
+              <div className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-3 text-sm font-bold text-emerald-800">
+                <CheckCircle2 className="h-4 w-4" />
+                Round 2 Interview Completed · Under HR Review
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => navigate(`/student/interview-room/${nextInterview.id}`)}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-700"
+              >
+                <Video className="h-4 w-4" />
+                Join Round 2 Video Interview
+              </button>
+            )
           ) : (
             <button
               type="button"
@@ -779,10 +786,14 @@ export const StudentResultsPage: React.FC = () => {
                 <div>
                   <span className="text-[#6f6878]">Review Status</span>
                   <p className="font-semibold text-[#671eb8]">
-                    {candidate?.selectionStatus === 'Selected for Round 2' ||
-                    candidate?.selectionStatus === 'HR Interview Scheduled' ||
-                    candidate?.selectionStatus === 'Technical Interview Scheduled' ||
-                    candidate?.selectionStatus === 'Final Selected'
+                    {(candidate?.selectionStatus === 'Selected for Round 2' ||
+                      candidate?.selectionStatus === 'Shortlisted' ||
+                      candidate?.selectionStatus === 'HR Interview Scheduled' ||
+                      candidate?.selectionStatus === 'Technical Interview Scheduled' ||
+                      (candidate?.selectionStatus as string) === 'Interview Scheduled' ||
+                      candidate?.selectionStatus === 'Final Selected' ||
+                      candidate?.round2Status === 'Completed') &&
+                    candidate?.selectionStatus
                       ? `Progressed: ${candidate.selectionStatus}`
                       : 'Marks under internal HR review'}
                   </p>
@@ -854,14 +865,21 @@ export const StudentInterviewsPage: React.FC = () => {
               </p>
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#eae6f0] pt-3">
                 <span className="font-mono text-[11px] text-[#671eb8]">Room ID: {iv.id}</span>
-                <button
-                  type="button"
-                  onClick={() => navigate(`/student/interview-room/${iv.id}`)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#7c3aed] px-4 py-2 font-bold text-white hover:bg-[#671eb8]"
-                >
-                  <Video className="h-3.5 w-3.5" />
-                  Join Video Interview Room
-                </button>
+                {iv.status === 'Completed' ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 font-bold text-emerald-800">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Interview Completed · Under HR Final Review
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/student/interview-room/${iv.id}`)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#7c3aed] px-4 py-2 font-bold text-white hover:bg-[#671eb8]"
+                  >
+                    <Video className="h-3.5 w-3.5" />
+                    Join Video Interview Room
+                  </button>
+                )}
               </div>
             </div>
           ))}

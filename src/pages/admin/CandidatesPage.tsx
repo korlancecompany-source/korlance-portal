@@ -26,7 +26,7 @@ import { StatusBadge } from '@/components/shared/StatusBadge';
 import { usePortal } from '@/context/PortalContext';
 import { SelectionStatus } from '@/types/portal';
 import { exportToCsv } from '@/utils/csv';
-import { formatDate, formatDateTime } from '@/utils/format';
+import { formatDate, formatDateTime, formatTime12 } from '@/utils/format';
 
 const ALL_SELECTION_STATUSES: SelectionStatus[] = [
   'Registered',
@@ -69,7 +69,11 @@ const PIPELINE_COLUMNS: {
   {
     id: 'stage-4',
     title: 'Interviews',
-    statuses: ['Technical Interview Scheduled', 'HR Interview Scheduled'],
+    statuses: [
+      'Technical Interview Scheduled',
+      'HR Interview Scheduled',
+      'Interview Scheduled' as SelectionStatus,
+    ],
     nextAction: { label: 'Final Select', status: 'Final Selected' },
   },
   {
@@ -773,16 +777,14 @@ export const CandidatesPage: React.FC<{ roleScope?: 'admin' | 'hr' }> = ({
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
-                        {roleScope === 'admin' && (
-                          <button
-                            type="button"
-                            onClick={() => navigate(`${baseRoute}/candidates/${cand.id}`)}
-                            aria-label={`Open full profile for ${stu.fullName}`}
-                            className="rounded-md bg-[#faf7ff] p-1.5 text-[#7c3aed] hover:bg-[#f1edf7]"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => navigate(`${baseRoute}/candidates/${cand.id}`)}
+                          aria-label={`Open full profile for ${stu.fullName}`}
+                          className="rounded-md bg-[#faf7ff] p-1.5 text-[#7c3aed] hover:bg-[#f1edf7]"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -832,15 +834,13 @@ export const CandidatesPage: React.FC<{ roleScope?: 'admin' | 'hr' }> = ({
                     <Trash2 className="h-3.5 w-3.5" />
                     Delete
                   </button>
-                  {roleScope === 'admin' && (
-                    <button
-                      type="button"
-                      onClick={() => navigate(`/admin/candidates/${cand.id}`)}
-                      className="rounded-lg bg-[#7c3aed] px-3 py-1.5 text-xs font-bold text-white"
-                    >
-                      Full Profile
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => navigate(`${baseRoute}/candidates/${cand.id}`)}
+                    className="rounded-lg bg-[#7c3aed] px-3 py-1.5 text-xs font-bold text-white"
+                  >
+                    Full Profile
+                  </button>
                 </div>
               </div>
             ))}
@@ -945,19 +945,17 @@ export const CandidatesPage: React.FC<{ roleScope?: 'admin' | 'hr' }> = ({
                   <Trash2 className="h-3.5 w-3.5" />
                   Delete Student
                 </button>
-                {roleScope === 'admin' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const id = drawerData.cand.id;
-                      setDrawerCandidateId(null);
-                      navigate(`/admin/candidates/${id}`);
-                    }}
-                    className="rounded-lg border border-[#ded5e9] bg-white px-3 py-2 text-xs font-bold text-[#17131f] hover:bg-[#f1edf7]"
-                  >
-                    Open Full Profile
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = drawerData.cand.id;
+                    setDrawerCandidateId(null);
+                    navigate(`${baseRoute}/candidates/${id}`);
+                  }}
+                  className="rounded-lg border border-[#ded5e9] bg-white px-3 py-2 text-xs font-bold text-[#17131f] hover:bg-[#f1edf7]"
+                >
+                  Open Full Profile
+                </button>
               </div>
             </div>
 
@@ -1007,7 +1005,57 @@ export const CandidatesPage: React.FC<{ roleScope?: 'admin' | 'hr' }> = ({
                     : 'Not evaluated'}
                 </strong>
               </div>
+              <div>
+                <span className="text-[#6f6878]">Round 2 Status:</span>{' '}
+                <strong className="text-[#17131f]">{drawerData.cand.round2Status}</strong>
+              </div>
+              <div>
+                <span className="text-[#6f6878]">Final Decision:</span>{' '}
+                <strong className="text-[#671eb8]">{drawerData.cand.finalDecision}</strong>
+              </div>
             </div>
+
+            {/* Interview & Scorecard Details inside Inspect Drawer */}
+            {(() => {
+              const candIvs = state.interviews.filter((i) => i.candidateId === drawerData.cand.id);
+              const candEvals = state.evaluations.filter((e) => e.candidateId === drawerData.cand.id);
+              if (candIvs.length === 0 && candEvals.length === 0) return null;
+              return (
+                <div className="rounded-xl border border-[#ded5e9] bg-[#faf7ff] p-4 space-y-2.5 text-xs">
+                  <p className="font-bold text-[#17131f]">
+                    Round 2 Interviews &amp; Scorecards
+                  </p>
+                  {candIvs.map((iv) => (
+                    <div
+                      key={iv.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#eae6f0] bg-white px-3 py-2"
+                    >
+                      <div>
+                        <span className="font-bold text-[#17131f]">{iv.round}</span>
+                        <span className="ml-2 text-[#514a59]">
+                          {iv.date} · {formatTime12(iv.time)} IST
+                        </span>
+                      </div>
+                      <StatusBadge label={iv.status} dot />
+                    </div>
+                  ))}
+                  {candEvals.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2 space-y-1"
+                    >
+                      <div className="flex items-center justify-between">
+                        <strong className="text-emerald-950">
+                          Scorecard: {ev.averageScore}/10
+                        </strong>
+                        <StatusBadge label={ev.recommendation} />
+                      </div>
+                      <p className="text-[#514a59] italic">&ldquo;{ev.remarks}&rdquo;</p>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
 
             <div className="space-y-2">
               <label className="block text-xs font-bold text-[#514a59]">Add Internal Note</label>

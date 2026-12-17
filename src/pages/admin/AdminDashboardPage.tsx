@@ -82,15 +82,22 @@ export const AdminDashboardPage: React.FC = () => {
       (c) =>
         c.assessmentStatus === 'Submitted' ||
         c.technicalEvaluationStatus === 'Scheduled' ||
-        c.hrEvaluationStatus === 'Scheduled'
+        c.hrEvaluationStatus === 'Scheduled' ||
+        state.interviews.some((iv) => iv.candidateId === c.id && iv.status === 'Scheduled')
     ).length;
     const shortlisted = state.candidates.filter(
       (c) => c.selectionStatus === 'Shortlisted'
     ).length;
     const selectedRound2 = state.candidates.filter(
       (c) =>
+        c.round2Unlocked ||
         c.selectionStatus === 'Selected for Round 2' ||
+        c.selectionStatus === 'HR Interview Scheduled' ||
+        c.selectionStatus === 'Technical Interview Scheduled' ||
+        (c.selectionStatus as string) === 'Interview Scheduled' ||
         c.round2Status === 'Invited' ||
+        c.round2Status === 'Unlocked' ||
+        c.round2Status === 'Completed' ||
         c.round2Status === 'Cleared'
     ).length;
     const finalSelected = state.candidates.filter(
@@ -165,13 +172,19 @@ export const AdminDashboardPage: React.FC = () => {
         'Selected for Round 2',
         'Technical Interview Scheduled',
         'HR Interview Scheduled',
+        'Interview Scheduled',
         'Final Selected',
       ].includes(c.selectionStatus)
     ).length;
-    const interviews = state.candidates.filter((c) =>
-      ['Technical Interview Scheduled', 'HR Interview Scheduled', 'Final Selected'].includes(
-        c.selectionStatus
-      )
+    const interviews = state.candidates.filter(
+      (c) =>
+        [
+          'Technical Interview Scheduled',
+          'HR Interview Scheduled',
+          'Interview Scheduled',
+          'Final Selected',
+        ].includes(c.selectionStatus) ||
+        c.round2Status === 'Completed'
     ).length;
     const finalSel = state.candidates.filter((c) => c.selectionStatus === 'Final Selected').length;
 
@@ -198,8 +211,10 @@ export const AdminDashboardPage: React.FC = () => {
         'Assessment Scheduled',
         'Round 1 In Progress',
         'Round 1 Completed',
+        'Assessment Submitted',
         'Technical Interview Scheduled',
         'HR Interview Scheduled',
+        'Interview Scheduled',
       ].includes(c.selectionStatus)
     ).length;
     const onHold = state.candidates.filter((c) => c.selectionStatus === 'On Hold').length;

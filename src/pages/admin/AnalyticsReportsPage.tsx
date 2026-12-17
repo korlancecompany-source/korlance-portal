@@ -42,9 +42,13 @@ export const AnalyticsReportsPage: React.FC<{ mode?: 'analytics' | 'reports' }> 
     return state.campaigns.map((cmp) => {
       const cands = filteredCandidates.filter((c) => c.campaignId === cmp.id);
       const selected = cands.filter((c) =>
-        ['Selected for Round 2', 'Technical Interview Scheduled', 'HR Interview Scheduled', 'Final Selected'].includes(
-          c.selectionStatus
-        )
+        [
+          'Selected for Round 2',
+          'Technical Interview Scheduled',
+          'HR Interview Scheduled',
+          'Interview Scheduled',
+          'Final Selected',
+        ].includes(c.selectionStatus)
       ).length;
       return {
         name: cmp.referenceId,

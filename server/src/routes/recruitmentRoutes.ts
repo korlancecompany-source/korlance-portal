@@ -312,7 +312,16 @@ function createStudentAndCandidateRecord(input: {
     'Not Assigned',
     'Registered',
     input.assignedHrId || 'usr-hr-1',
-    JSON.stringify([{ name: 'Resume_Portfolio.pdf', status: 'Verified', uploadedAt: now }]),
+    JSON.stringify([
+      {
+        id: makeId('doc'),
+        name: 'Resume_Portfolio.pdf',
+        type: 'Resume',
+        sizeLabel: 'PDF Profile',
+        verificationStatus: 'Verified',
+        uploadedAt: now,
+      },
+    ]),
     JSON.stringify([]),
     inviteToken
   );
@@ -966,9 +975,11 @@ recruitmentRouter.post(
       req.body?.notes ? String(req.body.notes) : 'Round 2 Unlocked & Live Portal Video Room Ready'
     );
 
+    const scheduledStatus =
+      round === 'Technical Interview' ? 'Technical Interview Scheduled' : 'HR Interview Scheduled';
     db.prepare(
-      `UPDATE candidates SET round2_unlocked = 1, round2_status = 'Unlocked', selection_status = 'Interview Scheduled', current_round = 'Round 2 Interview', invite_token = ? WHERE id = ?`
-    ).run(invToken, id);
+      `UPDATE candidates SET round2_unlocked = 1, round2_status = 'Unlocked', selection_status = ?, current_round = 'Round 2 Interview', invite_token = ? WHERE id = ?`
+    ).run(scheduledStatus, invToken, id);
 
     const actor = req.auth?.tokenType === 'staff' ? req.auth.name : 'KORLANCE HR';
     addActivityEvent({
@@ -1063,9 +1074,13 @@ recruitmentRouter.post(
       ivRow = db.prepare('SELECT * FROM interviews WHERE id = ?').get(String(ivRow.id)) as Row;
     }
 
+    const shareStatus =
+      String(ivRow.round) === 'Technical Interview'
+        ? 'Technical Interview Scheduled'
+        : 'HR Interview Scheduled';
     db.prepare(
-      "UPDATE candidates SET round2_unlocked = 1, round2_status = 'Unlocked', selection_status = CASE WHEN selection_status IN ('Registered', 'Assessment Submitted', 'Shortlisted') THEN 'Interview Scheduled' ELSE selection_status END, invite_token = ? WHERE id = ?"
-    ).run(invToken, id);
+      "UPDATE candidates SET round2_unlocked = 1, round2_status = 'Unlocked', selection_status = CASE WHEN selection_status IN ('Registered', 'Assessment Scheduled', 'Assessment Submitted', 'Round 1 Completed', 'Shortlisted', 'Selected for Round 2') THEN ? ELSE selection_status END, invite_token = ? WHERE id = ?"
+    ).run(shareStatus, invToken, id);
 
     const origin = getBaseOrigin(req.body?.originUrl);
     const relativeLink = String(ivRow.meeting_link);
@@ -1147,9 +1162,11 @@ recruitmentRouter.post('/interviews', requireStaff(['admin', 'hr']), async (req:
     req.body?.notes ? String(req.body.notes) : ''
   );
 
+  const createIvStatus =
+    round === 'Technical Interview' ? 'Technical Interview Scheduled' : 'HR Interview Scheduled';
   db.prepare(
-    "UPDATE candidates SET round2_unlocked = 1, round2_status = 'Unlocked', selection_status = 'Interview Scheduled', current_round = ?, invite_token = ? WHERE id = ?"
-  ).run(round, invToken, candidateId);
+    "UPDATE candidates SET round2_unlocked = 1, round2_status = 'Unlocked', selection_status = ?, current_round = ?, invite_token = ? WHERE id = ?"
+  ).run(createIvStatus, round, invToken, candidateId);
 
   const actor = req.auth?.tokenType === 'staff' ? req.auth.name : 'KORLANCE HR';
   addActivityEvent({
@@ -1188,7 +1205,7 @@ recruitmentRouter.post('/interviews', requireStaff(['admin', 'hr']), async (req:
   res.status(201).json({ interview: mapInterview(ivRow), log, mailOutcome });
 });
 
-recruitmentRouter.patch('/interviews/:id/status', requireStaff(['admin', 'hr']), (req, res) => {
+recruitmentRouter.patch('/interviews/:id/status', requireStaff(['admin', 'hr']), (req: AuthenticatedRequest, res) => {
   const id = String(req.params.id);
   const status = String(req.body?.status || 'Scheduled');
   db.prepare('UPDATE interviews SET status = ? WHERE id = ?').run(status, id);
@@ -1196,6 +1213,25 @@ recruitmentRouter.patch('/interviews/:id/status', requireStaff(['admin', 'hr']),
   if (!row) {
     res.status(404).json({ error: 'Interview not found.' });
     return;
+  }
+  if (status === 'Completed') {
+    const cand = db
+      .prepare('SELECT id, student_id FROM candidates WHERE id = ?')
+      .get(String(row.candidate_id)) as { id: string; student_id: string } | undefined;
+    if (cand) {
+      db.prepare(
+        "UPDATE candidates SET round2_status = 'Completed', current_round = 'Round 2 Completed' WHERE id = ?"
+      ).run(cand.id);
+      const actor = req.auth?.tokenType === 'staff' ? req.auth.name : 'KORLANCE HR';
+      addActivityEvent({
+        candidateId: cand.id,
+        studentId: cand.student_id,
+        type: 'INTERVIEW_COMPLETED',
+        title: `${String(row.round)} Marked Completed`,
+        description: `Interview room session completed cleanly by ${actor}.`,
+        actor,
+      });
+    }
   }
   res.json({ interview: mapInterview(row) });
 });
@@ -1225,13 +1261,25 @@ recruitmentRouter.post('/evaluations', requireStaff(['admin', 'hr']), (req: Auth
   const avg = Math.round((values.reduce((a, b) => a + b, 0) / values.length) * 10) / 10;
   const evaluatorId = req.auth?.tokenType === 'staff' ? req.auth.userId : 'usr-hr-1';
   const evaluatorName = req.auth?.tokenType === 'staff' ? req.auth.name : 'KORLANCE HR';
-  const id = makeId('evl');
   const now = new Date().toISOString();
 
-  db.prepare(
-    `INSERT INTO evaluations (id, interview_id, candidate_id, evaluator_id, evaluator_name, round, scores_json, average_score, remarks, recommendation, submitted_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(id, interviewId, candidateId, evaluatorId, evaluatorName, round, JSON.stringify(scores), avg, remarks, recommendation, now);
+  const existingEval = interviewId
+    ? (db.prepare('SELECT id FROM evaluations WHERE interview_id = ?').get(interviewId) as
+        | { id: string }
+        | undefined)
+    : undefined;
+  const id = existingEval ? existingEval.id : makeId('evl');
+
+  if (existingEval) {
+    db.prepare(
+      `UPDATE evaluations SET evaluator_id = ?, evaluator_name = ?, round = ?, scores_json = ?, average_score = ?, remarks = ?, recommendation = ?, submitted_at = ? WHERE id = ?`
+    ).run(evaluatorId, evaluatorName, round, JSON.stringify(scores), avg, remarks, recommendation, now, id);
+  } else {
+    db.prepare(
+      `INSERT INTO evaluations (id, interview_id, candidate_id, evaluator_id, evaluator_name, round, scores_json, average_score, remarks, recommendation, submitted_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, interviewId, candidateId, evaluatorId, evaluatorName, round, JSON.stringify(scores), avg, remarks, recommendation, now);
+  }
 
   if (interviewId) {
     db.prepare("UPDATE interviews SET status = 'Completed' WHERE id = ?").run(interviewId);
@@ -1243,9 +1291,18 @@ recruitmentRouter.post('/evaluations', requireStaff(['admin', 'hr']), (req: Auth
       : recommendation === 'Not Recommended'
         ? 'Rejected'
         : 'On Hold';
+  const nextSelectionStatus =
+    recommendation === 'Not Recommended'
+      ? 'Rejected'
+      : recommendation === 'On Hold'
+        ? 'On Hold'
+        : cand.selection_status === 'Final Selected'
+          ? 'Final Selected'
+          : 'Shortlisted';
+
   db.prepare(
-    `UPDATE candidates SET hr_evaluation_status = 'Completed', technical_evaluation_status = 'Completed', final_decision = ?, round2_status = 'Completed' WHERE id = ?`
-  ).run(nextFinal, candidateId);
+    `UPDATE candidates SET hr_evaluation_status = 'Completed', technical_evaluation_status = 'Completed', final_decision = ?, round2_status = 'Completed', current_round = 'Round 2 Completed', selection_status = ? WHERE id = ?`
+  ).run(nextFinal, nextSelectionStatus, candidateId);
 
   addActivityEvent({
     candidateId,

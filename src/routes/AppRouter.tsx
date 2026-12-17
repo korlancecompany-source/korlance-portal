@@ -299,6 +299,10 @@ export const AppRouter: React.FC = () => {
             <Route element={<RoleRouteGuard allowed={['hr', 'admin']} />}>
               <Route path="/hr/dashboard" element={<HrDashboardPage />} />
               <Route path="/hr/candidates" element={<CandidatesPage roleScope="hr" />} />
+              <Route
+                path="/hr/candidates/:id"
+                element={<CandidateProfilePage roleScope="hr" />}
+              />
               <Route path="/hr/bulk-import" element={<HrBulkImportPage />} />
               <Route path="/hr/shortlisting" element={<HrShortlistingPage />} />
               <Route path="/hr/interviews" element={<InterviewsPage roleScope="hr" />} />

@@ -85,10 +85,10 @@ export interface Candidate {
   round1Score?: number;
   round1MaxScore?: number;
   round2Unlocked: boolean;
-  round2Status: 'Pending' | 'Invited' | 'Cleared' | 'Hold' | 'Not Eligible';
+  round2Status: 'Pending' | 'Unlocked' | 'Invited' | 'Completed' | 'Cleared' | 'Hold' | 'Not Eligible';
   technicalEvaluationStatus: 'Pending' | 'Scheduled' | 'Completed';
   hrEvaluationStatus: 'Pending' | 'Scheduled' | 'Completed';
-  finalDecision: 'Pending' | 'Selected' | 'On Hold' | 'Rejected';
+  finalDecision: 'Pending' | 'Recommended' | 'Selected' | 'On Hold' | 'Rejected';
   documents: CandidateDocument[];
   notes: string[];
   retestApproved?: boolean;
@@ -509,6 +509,7 @@ export interface PlatformSettings {
   appsScriptWebhookUrl?: string;
   resendFromEmail?: string;
   hasResendKey?: boolean;
+  ephemeralRenderStorage?: boolean;
 }
 
 export interface PortalNotification {
