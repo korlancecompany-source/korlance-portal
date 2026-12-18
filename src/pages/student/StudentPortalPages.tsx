@@ -712,7 +712,7 @@ export const StudentAssessmentsPage: React.FC = () => {
                     {asm.durationMinutes} min
                   </span>
                   <span className="rounded-md bg-[#faf9fc] border border-[#eae6f0] px-2.5 py-1">
-                    {asm.questionIds.length} Questions · {asm.totalMarks} Marks
+                    {asm.questionIds.length || asm.totalQuestions} Questions · {asm.totalMarks} Marks
                   </span>
                 </div>
               </div>

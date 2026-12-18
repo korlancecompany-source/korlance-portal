@@ -11,7 +11,7 @@ import {
   mapStaffUser,
 } from '../mappers.js';
 import { AuthenticatedRequest, requireAuth, requireStaff } from '../middleware.js';
-import { encryptSecret, hashPassword, makeId } from '../security.js';
+import { encryptSecret, hashPassword, isUnsafeSmtpHost, makeId } from '../security.js';
 
 type Row = Record<string, unknown>;
 
@@ -50,8 +50,8 @@ adminRouter.post('/admin/staff', requireStaff(['admin']), (req: AuthenticatedReq
   res.status(201).json({ staff: mapStaffUser(row) });
 });
 
-adminRouter.patch('/admin/staff/:id', requireStaff(['admin']), (req, res) => {
-  const { id } = req.params;
+adminRouter.patch('/admin/staff/:id', requireStaff(['admin']), (req: AuthenticatedRequest, res) => {
+  const id = String(req.params.id);
   const row = db.prepare('SELECT * FROM staff_users WHERE id = ?').get(id) as Row | undefined;
   if (!row) {
     res.status(404).json({ error: 'Staff user not found.' });
@@ -71,6 +71,26 @@ adminRouter.patch('/admin/staff/:id', requireStaff(['admin']), (req, res) => {
       ? hashPassword(req.body.password)
       : String(row.password_hash);
 
+  const actorId = req.auth?.tokenType === 'staff' ? req.auth.userId : '';
+  if (actorId && actorId === id && (nextRole !== 'admin' || nextStatus !== 'Active')) {
+    res.status(400).json({ error: 'You cannot demote or deactivate your own active Admin account.' });
+    return;
+  }
+
+  const wasActiveAdmin = row.role === 'admin' && row.status === 'Active';
+  const staysActiveAdmin = nextRole === 'admin' && nextStatus === 'Active';
+  if (wasActiveAdmin && !staysActiveAdmin) {
+    const activeAdmins = (
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM staff_users WHERE role = 'admin' AND status = 'Active'")
+        .get() as { cnt: number }
+    ).cnt;
+    if (activeAdmins <= 1) {
+      res.status(400).json({ error: 'At least one active Super Admin account must remain enabled.' });
+      return;
+    }
+  }
+
   db.prepare(
     `UPDATE staff_users SET name = ?, role = ?, status = ?, title = ?, password_hash = ? WHERE id = ?`
   ).run(nextName, nextRole, nextStatus, nextTitle, nextPasswordHash, id);
@@ -84,7 +104,7 @@ adminRouter.post('/admin/students/purge-demo', requireStaff(['admin']), (_req, r
   res.json({ ok: true, message: 'All student/candidate/attempt/interview logs cleared cleanly.' });
 });
 
-adminRouter.post('/admin/backup/restore', requireStaff(['admin', 'hr']), (req, res) => {
+adminRouter.post('/admin/backup/restore', requireStaff(['admin']), (req, res) => {
   const payload = req.body?.snapshot ?? req.body ?? {};
   const students = Array.isArray(payload.students) ? payload.students : [];
   const candidates = Array.isArray(payload.candidates) ? payload.candidates : [];
@@ -302,6 +322,10 @@ adminRouter.post('/smtp', requireStaff(['admin', 'hr']), (req, res) => {
     res.status(400).json({ error: 'Valid company sender email ID required.' });
     return;
   }
+  if (isUnsafeSmtpHost(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
+    res.status(400).json({ error: 'Unsafe or invalid SMTP host or port specified.' });
+    return;
+  }
 
   const now = new Date().toISOString();
   const existing = db
@@ -421,8 +445,13 @@ adminRouter.post('/courses/:id/toggle-programming', requireStaff(['admin']), (re
   const extIds = (
     db.prepare("SELECT id FROM questions WHERE id LIKE 'q-ext-%' ORDER BY id ASC").all() as { id: string }[]
   ).map((q) => q.id);
+  const finIds = (
+    db.prepare("SELECT id FROM questions WHERE id LIKE 'q-fin-%' ORDER BY id ASC").all() as { id: string }[]
+  ).map((q) => q.id);
   const codingId = id === 'crs-02' || id === 'crs-04' ? 'q-code-twosum' : 'q-code-dedup';
-  const nextQuestionIds = nextProg ? [...coreIds, codingId] : [...coreIds, ...extIds];
+  const nextQuestionIds = nextProg
+    ? [...coreIds, codingId]
+    : [...coreIds, ...(id === 'crs-20' && finIds.length > 0 ? finIds : extIds)];
 
   const allAssessments = db.prepare('SELECT * FROM assessments').all() as Row[];
   for (const asm of allAssessments) {

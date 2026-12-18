@@ -82,8 +82,6 @@ export function gradeServerAttempt(params: {
         attempt.codingTotalCases > 0
       ) {
         codingScore += Math.round((attempt.codingPassedCases / attempt.codingTotalCases) * q.marks);
-      } else if (typeof ans === 'string' && ans.trim().length >= 30 && !ans.includes('TODO')) {
-        codingScore += Math.round(q.marks * 0.5);
       }
       continue;
     }
@@ -95,20 +93,37 @@ export function gradeServerAttempt(params: {
       if (typeof ans === 'string' && ans === q.correctAnswer) {
         qnaScore += q.marks;
       } else if (assessment.negativeMarking) {
-        qnaScore = Math.max(0, qnaScore - assessment.negativeMarkValue);
+        qnaScore -= assessment.negativeMarkValue;
       }
     } else if (q.type === 'MSQ') {
       const expected = Array.isArray(q.correctAnswer) ? [...q.correctAnswer].sort() : [];
       const given = Array.isArray(ans) ? [...ans].sort() : [];
       if (expected.length === given.length && expected.every((v, i) => v === given[i])) {
         qnaScore += q.marks;
+      } else if (assessment.negativeMarking && given.length > 0) {
+        qnaScore -= assessment.negativeMarkValue;
       }
     } else {
-      const text = typeof ans === 'string' ? ans.trim() : '';
-      if (text.length >= 25) qnaScore += Math.round(q.marks * 0.8);
-      else if (text.length > 0) qnaScore += Math.round(q.marks * 0.4);
+      const text = typeof ans === 'string' ? ans.trim().toLowerCase() : '';
+      const expectedText =
+        typeof q.correctAnswer === 'string'
+          ? q.correctAnswer.trim().toLowerCase()
+          : Array.isArray(q.correctAnswer)
+          ? q.correctAnswer.join(' ').toLowerCase()
+          : '';
+      const keywords = expectedText
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 4);
+      if (text && keywords.length > 0) {
+        const matched = keywords.filter((kw) => text.includes(kw)).length;
+        const ratio = matched / keywords.length;
+        if (ratio >= 0.5) qnaScore += q.marks;
+        else if (ratio >= 0.25) qnaScore += Math.round(q.marks * 0.5);
+      }
     }
   }
+
+  qnaScore = Math.max(0, qnaScore);
 
   const behaviourMaxScore = 10;
   const warningsCount = attempt.warningCount ?? 0;

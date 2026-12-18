@@ -233,7 +233,7 @@ export const StudentAssessmentInstructionsPage: React.FC = () => {
                 <div>
                   <span className="text-[#6f6878]">Questions</span>
                   <p className="mt-0.5 text-base font-extrabold text-[#17131f]">
-                    {assessment.questionIds.length}
+                    {assessment.questionIds.length || assessment.totalQuestions}
                   </p>
                 </div>
                 <div>

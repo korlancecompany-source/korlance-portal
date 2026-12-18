@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getAuthToken } from '@/services/apiClient';
 import { formatTime12 } from '@/utils/format';
 
 export type InterviewParticipantRole = 'hr' | 'student';
@@ -454,9 +455,12 @@ export function useWebRtcInterview({
     }
 
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsToken = getAuthToken() || '';
     const wsUrl = `${wsProtocol}//${window.location.host}/ws/interview?room=${encodeURIComponent(
       roomId
-    )}&role=${encodeURIComponent(role)}&name=${encodeURIComponent(displayName)}`;
+    )}&role=${encodeURIComponent(role)}&name=${encodeURIComponent(displayName)}&token=${encodeURIComponent(
+      wsToken
+    )}`;
     let ws: WebSocket | null = null;
     try {
       ws = new WebSocket(wsUrl);

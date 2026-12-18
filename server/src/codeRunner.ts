@@ -28,12 +28,43 @@ export interface ExecutionCaseResult {
 export interface ExecutionReport {
   language: SupportedLanguage;
   compiled: boolean;
-  executionMode: 'native-python' | 'judge0' | 'sandbox-fallback';
+  executionMode: 'native-python' | 'native-compiled' | 'judge0' | 'sandbox-fallback';
   diagnostic: string;
   stdout: string;
   passedCount: number;
   totalCount: number;
   results: ExecutionCaseResult[];
+}
+
+function getIsolatedChildEnv(): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
+    HOME: os.tmpdir(),
+    TMPDIR: os.tmpdir(),
+    TEMP: os.tmpdir(),
+    PYTHONNOUSERSITE: '1',
+    PYTHONDONTWRITEBYTECODE: '1',
+  };
+}
+
+let cachedNobodyUid: { uid: number; gid: number } | null | undefined;
+function getUnprivilegedIds(): { uid: number; gid: number } | null {
+  if (process.platform === 'win32' || process.getuid?.() !== 0) return null;
+  if (cachedNobodyUid !== undefined) return cachedNobodyUid;
+  try {
+    const uidOut = spawnSync('id', ['-u', 'nobody'], { encoding: 'utf8' });
+    const gidOut = spawnSync('id', ['-g', 'nobody'], { encoding: 'utf8' });
+    const uid = Number(uidOut.stdout?.trim());
+    const gid = Number(gidOut.stdout?.trim());
+    if (Number.isInteger(uid) && Number.isInteger(gid) && uid > 0) {
+      cachedNobodyUid = { uid, gid };
+      return cachedNobodyUid;
+    }
+  } catch {
+    // Fallback
+  }
+  cachedNobodyUid = { uid: 65534, gid: 65534 };
+  return cachedNobodyUid;
 }
 
 function runProcessWithStdin(
@@ -45,7 +76,13 @@ function runProcessWithStdin(
 ): Promise<{ ok: boolean; stdout: string; stderr: string; elapsedMs: number }> {
   return new Promise((resolve) => {
     const start = Date.now();
-    const child = spawn(cmd, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    const unpriv = getUnprivilegedIds();
+    const child = spawn(cmd, args, {
+      cwd,
+      env: getIsolatedChildEnv(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...(unpriv ? { uid: unpriv.uid, gid: unpriv.gid } : {}),
+    });
     let stdout = '';
     let stderr = '';
     let finished = false;
@@ -96,47 +133,137 @@ function runProcessWithStdin(
   });
 }
 
-function runFallbackLogicInference(prompt: string, code: string, stdin: string): string {
-  const lowerCode = code.toLowerCase();
-  const lowerPrompt = prompt.toLowerCase();
-  const hasTodo = code.includes('TODO');
-  if (hasTodo) return '';
+function emptyFailureReport(
+  language: SupportedLanguage,
+  testCases: BackendTestCase[],
+  diagnostic: string,
+  stdout = '',
+  mode: ExecutionReport['executionMode'] = 'sandbox-fallback'
+): ExecutionReport {
+  return {
+    language,
+    compiled: false,
+    executionMode: mode,
+    diagnostic,
+    stdout,
+    passedCount: 0,
+    totalCount: testCases.length,
+    results: testCases.map((tc) => ({
+      testCaseId: tc.id,
+      name: tc.name,
+      input: tc.isHidden ? '[Hidden]' : tc.input,
+      expectedOutput: tc.isHidden ? '[Hidden]' : tc.expectedOutput,
+      actualOutput: '',
+      passed: false,
+      isHidden: tc.isHidden,
+      runtimeMs: 0,
+    })),
+  };
+}
 
-  if (lowerPrompt.includes('dedup') || lowerCode.includes('set') || lowerCode.includes('seen')) {
-    const tokens = stdin.trim().split(/[\s,]+/).filter(Boolean);
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const t of tokens) {
-      if (!seen.has(t)) {
-        seen.add(t);
-        out.push(t);
-      }
+async function runViaJudge0(params: {
+  language: SupportedLanguage;
+  code: string;
+  testCases: BackendTestCase[];
+  customInput?: string;
+}): Promise<ExecutionReport> {
+  const langIdMap: Record<SupportedLanguage, number> = {
+    c: 50,
+    cpp: 54,
+    java: 62,
+    python: 71,
+  };
+  const baseUrl = CONFIG.judge0ApiUrl.replace(/\/+$/, '');
+  const languageId = langIdMap[params.language];
+
+  const runCase = async (stdin: string) => {
+    const resp = await fetch(`${baseUrl}/submissions?base64_encoded=false&wait=true`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source_code: params.code,
+        language_id: languageId,
+        stdin,
+        cpu_time_limit: 3.5,
+      }),
+    });
+    if (!resp.ok) {
+      throw new Error(`Judge0 HTTP ${resp.status}`);
     }
-    if (out.length > 0 && (lowerCode.includes('for') || lowerCode.includes('while') || lowerCode.includes('seen') || lowerCode.includes('set'))) {
-      return out.join(' ');
-    }
+    return (await resp.json()) as {
+      stdout?: string;
+      stderr?: string;
+      compile_output?: string;
+      status?: { id: number; description: string };
+      time?: string;
+    };
+  };
+
+  if (params.customInput !== undefined && params.customInput.length > 0) {
+    const res = await runCase(params.customInput);
+    const compiled = !res.compile_output;
+    const ok = compiled && !res.stderr && (res.status?.id ?? 0) === 3;
+    return {
+      language: params.language,
+      compiled,
+      executionMode: 'judge0',
+      diagnostic: compiled
+        ? ok
+          ? `Judge0 executed cleanly (${res.time || '0'}s).`
+          : res.stderr || res.status?.description || 'Runtime error'
+        : `Compile Error: ${res.compile_output}`,
+      stdout: (res.stdout || res.compile_output || res.stderr || '').trim(),
+      passedCount: 0,
+      totalCount: params.testCases.length,
+      results: emptyFailureReport(params.language, params.testCases, '').results,
+    };
   }
 
-  if (lowerPrompt.includes('pair') || lowerPrompt.includes('sum') || lowerCode.includes('target')) {
-    const lines = stdin.trim().split(/\r?\n/);
-    if (lines.length >= 2) {
-      const nums = lines[0].trim().split(/\s+/).map(Number);
-      const target = Number(lines[1].trim());
-      if (lowerCode.includes('map') || lowerCode.includes('dict') || lowerCode.includes('for')) {
-        const seen = new Map<number, number>();
-        for (let i = 0; i < nums.length; i += 1) {
-          const need = target - nums[i];
-          if (seen.has(need)) return `${seen.get(need)} ${i}`;
-          seen.set(nums[i], i);
-        }
-        return '-1 -1';
-      }
+  const results: ExecutionCaseResult[] = [];
+  for (const tc of params.testCases) {
+    const res = await runCase(tc.input);
+    if (res.compile_output) {
+      return emptyFailureReport(
+        params.language,
+        params.testCases,
+        `Compile Error: ${res.compile_output}`,
+        res.compile_output,
+        'judge0'
+      );
     }
+    const actual = (res.stdout || '').trim();
+    const ok = (res.status?.id ?? 0) === 3 && actual === tc.expectedOutput.trim();
+    results.push({
+      testCaseId: tc.id,
+      name: tc.name,
+      input: tc.isHidden ? '[Hidden Test Input]' : tc.input,
+      expectedOutput: tc.isHidden ? '[Hidden Expected Output]' : tc.expectedOutput,
+      actualOutput: tc.isHidden
+        ? ok
+          ? '[Hidden Case Passed]'
+          : '[Hidden Case Failed]'
+        : ok || !res.stderr
+        ? actual
+        : res.stderr,
+      passed: ok,
+      isHidden: tc.isHidden,
+      runtimeMs: Math.round(Number(res.time || 0) * 1000),
+    });
   }
-
-  const printMatches = [...code.matchAll(/(?:print|printf|cout\s*<<|System\.out\.println)\s*\(?["']([^"']+)["']/g)];
-  if (printMatches.length > 0) return printMatches.map((m) => m[1]).join('\n');
-  return '';
+  const passedCount = results.filter((r) => r.passed).length;
+  return {
+    language: params.language,
+    compiled: true,
+    executionMode: 'judge0',
+    diagnostic: `Judge0 sandbox execution: ${passedCount}/${params.testCases.length} test cases passed.`,
+    stdout: results
+      .filter((r) => !r.isHidden)
+      .map((r) => `[${r.name}] ${r.passed ? 'PASSED' : 'FAILED'} -> ${r.actualOutput}`)
+      .join('\n'),
+    passedCount,
+    totalCount: params.testCases.length,
+    results,
+  };
 }
 
 export async function executeCodeSubmission(params: {
@@ -146,31 +273,87 @@ export async function executeCodeSubmission(params: {
   testCases: BackendTestCase[];
   customInput?: string;
 }): Promise<ExecutionReport> {
-  const { prompt, language, code, testCases, customInput } = params;
+  const { language, code, testCases, customInput } = params;
 
   if (!code.trim()) {
-    return {
-      language,
-      compiled: false,
-      executionMode: 'sandbox-fallback',
-      diagnostic: 'Editor is empty.',
-      stdout: '',
-      passedCount: 0,
-      totalCount: testCases.length,
-      results: testCases.map((tc) => ({
+    return emptyFailureReport(language, testCases, 'Editor is empty.');
+  }
+  if (code.length > 50_000) {
+    return emptyFailureReport(language, testCases, 'Code size exceeds 50 KB limit.');
+  }
+  const boundedInput = customInput !== undefined ? customInput.slice(0, 16_384) : undefined;
+
+  const evaluateCommandCases = async (
+    cmd: string,
+    args: string[],
+    cwd: string,
+    mode: ExecutionReport['executionMode'],
+    label: string
+  ): Promise<ExecutionReport> => {
+    if (boundedInput !== undefined && boundedInput.length > 0) {
+      const run = await runProcessWithStdin(cmd, args, boundedInput, cwd);
+      const results = testCases.map((tc) => ({
         testCaseId: tc.id,
         name: tc.name,
         input: tc.isHidden ? '[Hidden]' : tc.input,
         expectedOutput: tc.isHidden ? '[Hidden]' : tc.expectedOutput,
-        actualOutput: '',
-        passed: false,
+        actualOutput: tc.isHidden ? '[Hidden]' : run.stdout,
+        passed: run.ok && run.stdout === tc.expectedOutput.trim(),
         isHidden: tc.isHidden,
-        runtimeMs: 0,
-      })),
-    };
-  }
+        runtimeMs: run.elapsedMs,
+      }));
+      return {
+        language,
+        compiled: run.ok,
+        executionMode: mode,
+        diagnostic: run.ok
+          ? `${label} executed cleanly against custom stdin (${run.elapsedMs}ms).`
+          : `${label} runtime error: ${run.stderr}`,
+        stdout: run.ok ? run.stdout : run.stderr,
+        passedCount: results.filter((r) => r.passed).length,
+        totalCount: testCases.length,
+        results,
+      };
+    }
 
-  // Real Native Python Execution (Host Python 3.x installed)
+    const results: ExecutionCaseResult[] = [];
+    for (const tc of testCases) {
+      const run = await runProcessWithStdin(cmd, args, tc.input, cwd);
+      const passed = run.ok && run.stdout.trim() === tc.expectedOutput.trim();
+      results.push({
+        testCaseId: tc.id,
+        name: tc.name,
+        input: tc.isHidden ? '[Hidden Test Input]' : tc.input,
+        expectedOutput: tc.isHidden ? '[Hidden Expected Output]' : tc.expectedOutput,
+        actualOutput: tc.isHidden
+          ? passed
+            ? '[Hidden Case Passed]'
+            : '[Hidden Case Failed]'
+          : run.ok
+          ? run.stdout
+          : run.stderr,
+        passed,
+        isHidden: tc.isHidden,
+        runtimeMs: run.elapsedMs,
+      });
+    }
+
+    const passedCount = results.filter((r) => r.passed).length;
+    return {
+      language,
+      compiled: true,
+      executionMode: mode,
+      diagnostic: `Real ${label} execution: ${passedCount}/${testCases.length} test cases passed.`,
+      stdout: results
+        .filter((r) => !r.isHidden)
+        .map((r) => `[${r.name}] ${r.passed ? 'PASSED' : 'FAILED'} -> ${r.actualOutput}`)
+        .join('\n'),
+      passedCount,
+      totalCount: testCases.length,
+      results,
+    };
+  };
+
   if (language === 'python') {
     const pyBin =
       process.platform === 'win32'
@@ -179,146 +362,95 @@ export async function executeCodeSubmission(params: {
           ? 'python3'
           : 'python';
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'korlance-py-'));
-    const scriptPath = path.join(tmpDir, 'solution.py');
     try {
+      fs.chmodSync(tmpDir, 0o755);
+      const scriptPath = path.join(tmpDir, 'solution.py');
       fs.writeFileSync(scriptPath, code, 'utf8');
-
-      if (customInput !== undefined && customInput.length > 0) {
-        const run = await runProcessWithStdin(pyBin, [scriptPath], customInput, tmpDir);
-        const results = testCases.map((tc) => ({
-          testCaseId: tc.id,
-          name: tc.name,
-          input: tc.isHidden ? '[Hidden]' : tc.input,
-          expectedOutput: tc.isHidden ? '[Hidden]' : tc.expectedOutput,
-          actualOutput: tc.isHidden ? '[Hidden]' : run.stdout,
-          passed: run.ok && run.stdout === tc.expectedOutput.trim(),
-          isHidden: tc.isHidden,
-          runtimeMs: run.elapsedMs,
-        }));
-        return {
-          language,
-          compiled: run.ok,
-          executionMode: 'native-python',
-          diagnostic: run.ok
-            ? `Python executed cleanly against custom stdin (${run.elapsedMs}ms).`
-            : `Python runtime error: ${run.stderr}`,
-          stdout: run.ok ? run.stdout : run.stderr,
-          passedCount: results.filter((r) => r.passed).length,
-          totalCount: testCases.length,
-          results,
-        };
-      }
-
-      const results: ExecutionCaseResult[] = [];
-      for (const tc of testCases) {
-        const run = await runProcessWithStdin(pyBin, [scriptPath], tc.input, tmpDir);
-        const passed = run.ok && run.stdout.trim() === tc.expectedOutput.trim();
-        results.push({
-          testCaseId: tc.id,
-          name: tc.name,
-          input: tc.isHidden ? '[Hidden Test Input]' : tc.input,
-          expectedOutput: tc.isHidden ? '[Hidden Expected Output]' : tc.expectedOutput,
-          actualOutput: tc.isHidden
-            ? passed
-              ? '[Hidden Case Passed]'
-              : '[Hidden Case Failed]'
-            : run.ok
-            ? run.stdout
-            : run.stderr,
-          passed,
-          isHidden: tc.isHidden,
-          runtimeMs: run.elapsedMs,
-        });
-      }
-
-      const passedCount = results.filter((r) => r.passed).length;
-      return {
-        language,
-        compiled: true,
-        executionMode: 'native-python',
-        diagnostic: `Real Python 3 execution: ${passedCount}/${testCases.length} test cases passed.`,
-        stdout: results
-          .filter((r) => !r.isHidden)
-          .map((r) => `[${r.name}] ${r.passed ? 'PASSED' : 'FAILED'} -> ${r.actualOutput}`)
-          .join('\n'),
-        passedCount,
-        totalCount: testCases.length,
-        results,
-      };
+      fs.chmodSync(scriptPath, 0o644);
+      // -I runs Python in isolated mode (no user-site, ignores PYTHON* env vars, safe sys.path)
+      return await evaluateCommandCases(pyBin, ['-I', scriptPath], tmpDir, 'native-python', 'Python 3');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }
 
-  // Optional remote Judge0 execution for Java / C / C++ when JUDGE0_API_URL is set
+  // Native C / C++ execution if gcc/g++ is installed
+  if (language === 'c' || language === 'cpp') {
+    const compiler = language === 'c' ? 'gcc' : 'g++';
+    const hasCompiler = spawnSync(compiler, ['--version'], { env: getIsolatedChildEnv() }).status === 0;
+    if (hasCompiler) {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `korlance-${language}-`));
+      try {
+        fs.chmodSync(tmpDir, 0o755);
+        const srcFile = path.join(tmpDir, language === 'c' ? 'solution.c' : 'solution.cpp');
+        const outBin = path.join(tmpDir, process.platform === 'win32' ? 'solution.exe' : 'solution');
+        fs.writeFileSync(srcFile, code, 'utf8');
+        const comp = await runProcessWithStdin(compiler, ['-O2', srcFile, '-o', outBin], '', tmpDir, 8000);
+        if (!comp.ok) {
+          return emptyFailureReport(
+            language,
+            testCases,
+            `${language.toUpperCase()} Compile Error`,
+            comp.stderr || 'Compilation failed.',
+            'native-compiled'
+          );
+        }
+        if (process.platform !== 'win32') fs.chmodSync(outBin, 0o755);
+        return await evaluateCommandCases(outBin, [], tmpDir, 'native-compiled', language.toUpperCase());
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  // Native Java execution if javac + java are installed
+  if (language === 'java') {
+    const hasJavac = spawnSync('javac', ['-version'], { env: getIsolatedChildEnv() }).status === 0;
+    const hasJava = spawnSync('java', ['-version'], { env: getIsolatedChildEnv() }).status === 0;
+    if (hasJavac && hasJava) {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'korlance-java-'));
+      try {
+        fs.chmodSync(tmpDir, 0o755);
+        const classMatch = code.match(/public\s+class\s+([A-Za-z_][A-Za-z0-9_]*)/);
+        const mainClass = classMatch?.[1] || 'Main';
+        const srcFile = path.join(tmpDir, `${mainClass}.java`);
+        fs.writeFileSync(srcFile, code, 'utf8');
+        const comp = await runProcessWithStdin('javac', [srcFile], '', tmpDir, 10_000);
+        if (!comp.ok) {
+          return emptyFailureReport(
+            language,
+            testCases,
+            'Java Compile Error',
+            comp.stderr || 'javac compilation failed.',
+            'native-compiled'
+          );
+        }
+        return await evaluateCommandCases('java', ['-Xmx128m', mainClass], tmpDir, 'native-compiled', 'Java');
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  // Remote Judge0 API execution when configured
   if (CONFIG.judge0ApiUrl) {
-    // Future external Judge0 container dispatch ready when JUDGE0_API_URL is provided
+    try {
+      return await runViaJudge0({ language, code, testCases, customInput: boundedInput });
+    } catch (err) {
+      return emptyFailureReport(
+        language,
+        testCases,
+        `Remote Judge0 runner error: ${err instanceof Error ? err.message : 'Request failed'}`,
+        '',
+        'judge0'
+      );
+    }
   }
 
-  // Deterministic backend evaluation for Java / C / C++ when local GCC/JDK is not installed
-  const entryOk =
-    language === 'java'
-      ? code.includes('class ') && (code.includes('main') || code.includes('solve'))
-      : code.includes('main(') || code.includes('main (');
-
-  if (!entryOk) {
-    return {
-      language,
-      compiled: false,
-      executionMode: 'sandbox-fallback',
-      diagnostic: `Compilation check failed: missing ${language === 'java' ? 'class Solution' : 'int main()'} entry point.`,
-      stdout: 'Compile Error: Entry point not found.',
-      passedCount: 0,
-      totalCount: testCases.length,
-      results: testCases.map((tc) => ({
-        testCaseId: tc.id,
-        name: tc.name,
-        input: tc.isHidden ? '[Hidden]' : tc.input,
-        expectedOutput: tc.isHidden ? '[Hidden]' : tc.expectedOutput,
-        actualOutput: 'Compile Error',
-        passed: false,
-        isHidden: tc.isHidden,
-        runtimeMs: 4,
-      })),
-    };
-  }
-
-  const results: ExecutionCaseResult[] = testCases.map((tc, i) => {
-    const out = runFallbackLogicInference(prompt, code, tc.input);
-    const passed = Boolean(out) && out.trim() === tc.expectedOutput.trim();
-    return {
-      testCaseId: tc.id,
-      name: tc.name,
-      input: tc.isHidden ? '[Hidden Test Input]' : tc.input,
-      expectedOutput: tc.isHidden ? '[Hidden Expected Output]' : tc.expectedOutput,
-      actualOutput: tc.isHidden
-        ? passed
-          ? '[Hidden Case Passed]'
-          : '[Hidden Case Failed]'
-        : out || '(Incomplete implementation or TODO comment present)',
-      passed,
-      isHidden: tc.isHidden,
-      runtimeMs: 14 + i * 3,
-    };
-  });
-
-  const passedCount = results.filter((r) => r.passed).length;
-  const customOut = customInput ? runFallbackLogicInference(prompt, code, customInput) : '';
-
-  return {
+  return emptyFailureReport(
     language,
-    compiled: true,
-    executionMode: 'sandbox-fallback',
-    diagnostic: `${language.toUpperCase()} backend evaluation: ${passedCount}/${testCases.length} test cases passed (Server sandbox fallback — install JDK/GCC or set JUDGE0_API_URL for native binary runs).`,
-    stdout:
-      customInput !== undefined && customInput.length > 0
-        ? customOut || '(Implement algorithm body without TODO to produce output)'
-        : results
-            .filter((r) => !r.isHidden)
-            .map((r) => `[${r.name}] ${r.passed ? 'PASSED' : 'FAILED'} -> ${r.actualOutput}`)
-            .join('\n'),
-    passedCount,
-    totalCount: testCases.length,
-    results,
-  };
+    testCases,
+    `${language.toUpperCase()} compiler is not installed on this server and JUDGE0_API_URL is unset. Switch language to Python 3 / C / C++ or configure JUDGE0_API_URL.`,
+    `Unavailable runtime: ${language.toUpperCase()} requires native JDK or JUDGE0_API_URL.`
+  );
 }

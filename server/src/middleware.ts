@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
+import { db } from './db.js';
 import { PortalTokenPayload, StaffTokenPayload, StudentInviteTokenPayload, verifyToken } from './security.js';
 
 export interface AuthenticatedRequest extends Request {
@@ -20,6 +21,37 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
+
+  if (payload.tokenType === 'staff') {
+    const staffRow = db
+      .prepare('SELECT id, role, status, name, email FROM staff_users WHERE id = ?')
+      .get(payload.userId) as
+      | { id: string; role: string; status: string; name: string; email: string }
+      | undefined;
+
+    if (!staffRow || staffRow.status !== 'Active') {
+      res.status(401).json({ error: 'Staff session expired or account disabled.' });
+      return;
+    }
+
+    req.auth = {
+      ...payload,
+      role: staffRow.role === 'admin' ? 'admin' : 'hr',
+      name: staffRow.name,
+      email: staffRow.email,
+    };
+    next();
+    return;
+  }
+
+  const candRow = db
+    .prepare('SELECT id FROM candidates WHERE id = ? AND student_id = ?')
+    .get(payload.candidateId, payload.studentId) as { id: string } | undefined;
+  if (!candRow) {
+    res.status(401).json({ error: 'Candidate session no longer exists.' });
+    return;
+  }
+
   req.auth = payload;
   next();
 }

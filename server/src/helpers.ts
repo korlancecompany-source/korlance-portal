@@ -1,3 +1,4 @@
+import { getAllowedOrigins, CONFIG } from './config.js';
 import { db } from './db.js';
 import {
   mapActivity,
@@ -59,15 +60,47 @@ export function getSettingsObject() {
   };
 }
 
+export function resolveSafeOriginUrl(
+  rawOrigin: unknown,
+  req?: { get(name: string): string | undefined; protocol?: string }
+): string {
+  const allowed = getAllowedOrigins();
+  const reqHost = req?.get('x-forwarded-host') || req?.get('host');
+  if (reqHost) {
+    allowed.add(`https://${reqHost}`);
+    allowed.add(`http://${reqHost}`);
+  }
+  if (typeof rawOrigin === 'string') {
+    try {
+      const parsed = new URL(rawOrigin.trim());
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && allowed.has(parsed.origin)) {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore malformed origin URL
+    }
+  }
+  if (reqHost) {
+    const proto = req?.get('x-forwarded-proto') || req?.protocol || 'https';
+    if (proto === 'http' || proto === 'https') {
+      return `${proto}://${reqHost}`;
+    }
+  }
+  return (CONFIG.renderExternalUrl || CONFIG.clientOrigin).replace(/\/+$/, '');
+}
+
 export function resolveCourseRow(courseOrDomain: string) {
   const rows = db.prepare('SELECT * FROM courses').all() as Row[];
   const mapped = rows.map(mapCourse);
   const needle = courseOrDomain.trim().toLowerCase();
+  if (!needle) return null;
   return (
     mapped.find((c) => c.name.toLowerCase() === needle) ??
-    mapped.find((c) => c.aliases?.some((a) => a.toLowerCase() === needle || needle.includes(a.toLowerCase()))) ??
+    mapped.find((c) =>
+      c.aliases?.some((a) => a.toLowerCase() === needle || needle.includes(a.toLowerCase()))
+    ) ??
     mapped.find((c) => c.name.toLowerCase().includes(needle)) ??
-    mapped[0]
+    null
   );
 }
 
@@ -86,14 +119,31 @@ export function buildBootstrapStateForAuth(auth: PortalTokenPayload) {
     const candRow = db.prepare('SELECT * FROM candidates WHERE id = ?').get(auth.candidateId) as
       | Row
       | undefined;
-    const questions = (db.prepare('SELECT * FROM questions').all() as Row[]).map((q) =>
-      mapQuestion(q, true)
-    );
+    const candCourse = candRow ? resolveCourseRow(String(candRow.domain || '')) : null;
+    const candDomainLower = candRow ? String(candRow.domain || '').trim().toLowerCase() : '';
+
     const attempts = (
       db
         .prepare('SELECT * FROM test_attempts WHERE candidate_id = ? ORDER BY rowid DESC')
         .all(auth.candidateId) as Row[]
     ).map((a) => mapAttempt(a, true));
+
+    const attemptedAsmIds = new Set(attempts.map((a) => a.assessmentId));
+    const matchesStudentTrack = (asmDomain: string) => {
+      const asmCourse = resolveCourseRow(asmDomain);
+      if (candCourse && asmCourse) return candCourse.id === asmCourse.id;
+      return Boolean(candDomainLower) && asmDomain.trim().toLowerCase() === candDomainLower;
+    };
+
+    // Never expose Draft assessments from other domains, and never expose questionIds/prompts until attempt starts
+    const studentAssessments = assessments
+      .filter((a) => matchesStudentTrack(a.domain) || attemptedAsmIds.has(a.id) || a.status === 'Active' || a.status === 'Scheduled')
+      .filter((a) => a.status !== 'Draft' || matchesStudentTrack(a.domain) || attemptedAsmIds.has(a.id))
+      .map((a) => ({
+        ...a,
+        questionIds: [],
+        instructions: a.status === 'Draft' ? [] : a.instructions,
+      }));
     const results = (
       db
         .prepare('SELECT * FROM assessment_results WHERE candidate_id = ? ORDER BY evaluated_at DESC')
@@ -134,8 +184,8 @@ export function buildBootstrapStateForAuth(auth: PortalTokenPayload) {
       staffUsers: [],
       smtpAccounts: [],
       campaigns,
-      assessments,
-      questions,
+      assessments: studentAssessments,
+      questions: [],
       attempts,
       results,
       retestRequests,

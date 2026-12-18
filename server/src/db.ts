@@ -371,6 +371,22 @@ db.exec(`
   );
 `);
 
+function ensureColumnExists(table: string, column: string, definition: string) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+ensureColumnExists('candidates', 'invite_expires_at', 'TEXT');
+ensureColumnExists('test_attempts', 'deadline_at', 'TEXT');
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_candidates_token ON candidates(invite_token);
+  CREATE INDEX IF NOT EXISTS idx_attempts_cand_asm ON test_attempts(candidate_id, assessment_id);
+  CREATE INDEX IF NOT EXISTS idx_activities_cand ON activity_events(candidate_id);
+`);
+
 export function purgeAllStudentData() {
   db.exec(`
     DELETE FROM retest_requests;

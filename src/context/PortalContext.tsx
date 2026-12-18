@@ -42,6 +42,23 @@ import {
 } from '@/services/apiClient';
 import { formatTime12, generateId } from '@/utils/format';
 
+function mergeAttemptPatch(
+  base: Partial<TestAttempt> | undefined,
+  incoming: Partial<TestAttempt>
+): Partial<TestAttempt> {
+  const merged: Partial<TestAttempt> = { ...(base ?? {}), ...incoming };
+  if (base?.answers || incoming.answers) {
+    merged.answers = { ...(base?.answers ?? {}), ...(incoming.answers ?? {}) };
+  }
+  if (base?.codingCodeByLanguage || incoming.codingCodeByLanguage) {
+    merged.codingCodeByLanguage = {
+      ...(base?.codingCodeByLanguage ?? {}),
+      ...(incoming.codingCodeByLanguage ?? {}),
+    };
+  }
+  return merged;
+}
+
 export interface DemoSession {
   isAuthenticated: boolean;
   role: UserRole;
@@ -63,7 +80,7 @@ export interface ToastItem {
 export interface ServerCodeExecutionReport {
   language: CodingLanguage;
   compiled: boolean;
-  executionMode: 'native-python' | 'judge0' | 'sandbox-fallback';
+  executionMode: 'native-python' | 'native-compiled' | 'judge0' | 'sandbox-fallback';
   diagnostic: string;
   stdout: string;
   passedCount: number;
@@ -370,6 +387,9 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     useState<CommunicationLog | null>(null);
 
   const attemptSyncTimerRef = useRef<number | null>(null);
+  const pendingAttemptPatchesRef = useRef<Record<string, Partial<TestAttempt>>>({});
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
   const clearLatestEmailLog = useCallback(() => setLatestGeneratedEmailLog(null), []);
 
@@ -709,7 +729,14 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             variant: 'success',
           })
         )
-        .catch(() => {});
+        .catch((err) => {
+          void refreshBootstrap();
+          pushToast({
+            title: 'Profile Update Failed',
+            description: err instanceof Error ? err.message : 'Unable to save profile.',
+            variant: 'error',
+          });
+        });
     },
     [pushToast, refreshBootstrap]
   );
@@ -759,7 +786,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             variant: 'success',
           });
         })
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Bulk Status Update Failed',
+            description: err instanceof Error ? err.message : 'Unable to update selected candidates.',
+            variant: 'error',
+          })
+        );
       return candidateIds.length;
     },
     [pushToast, refreshBootstrap]
@@ -830,7 +863,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiPost(`/candidates/${candidateId}/notes`, { note })
         .then(() => refreshBootstrap())
         .then(() => pushToast({ title: 'HR Evaluation Note Saved', variant: 'info' }))
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Note Save Failed',
+            description: err instanceof Error ? err.message : 'Unable to save note.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -846,7 +885,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiPost('/campaigns', campaign)
         .then(() => refreshBootstrap())
         .then(() => pushToast({ title: 'Campaign Created', variant: 'success' }))
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Campaign Save Failed',
+            description: err instanceof Error ? err.message : 'Unable to create campaign.',
+            variant: 'error',
+          })
+        );
       return temp;
     },
     [pushToast, refreshBootstrap]
@@ -857,7 +902,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiPatch(`/campaigns/${campaignId}/status`, { status })
         .then(() => refreshBootstrap())
         .then(() => pushToast({ title: `Campaign Status -> ${status}`, variant: 'info' }))
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Campaign Status Update Failed',
+            description: err instanceof Error ? err.message : 'Unable to update campaign.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -869,7 +920,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiPost('/assessments', assessment)
         .then(() => refreshBootstrap())
         .then(() => pushToast({ title: 'Assessment Saved', variant: 'success' }))
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Assessment Save Failed',
+            description: err instanceof Error ? err.message : 'Unable to create assessment.',
+            variant: 'error',
+          })
+        );
       return temp;
     },
     [pushToast, refreshBootstrap]
@@ -909,7 +966,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiPost('/questions/upsert', question)
         .then(() => refreshBootstrap())
         .then(() => pushToast({ title: 'Question Bank Updated', variant: 'success' }))
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Question Save Failed',
+            description: err instanceof Error ? err.message : 'Unable to save question.',
+            variant: 'error',
+          })
+        );
       return temp;
     },
     [pushToast, refreshBootstrap]
@@ -920,7 +983,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiDelete(`/questions/${questionId}`)
         .then(() => refreshBootstrap())
         .then(() => pushToast({ title: 'Question Deleted', variant: 'info' }))
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Question Delete Failed',
+            description: err instanceof Error ? err.message : 'Unable to delete question.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -930,7 +999,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiPost(`/questions/${questionId}/duplicate`, {})
         .then(() => refreshBootstrap())
         .then(() => pushToast({ title: 'Question Duplicated', variant: 'success' }))
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Question Duplicate Failed',
+            description: err instanceof Error ? err.message : 'Unable to duplicate question.',
+            variant: 'error',
+          })
+        );
       return null;
     },
     [pushToast, refreshBootstrap]
@@ -940,15 +1015,31 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const startOrResumeAttempt = useCallback(
     async (assessmentId: string, candidateId: string, studentId: string): Promise<TestAttempt | null> => {
       try {
-        const res = await apiPost<{ attempt: TestAttempt; candidate: Candidate }>('/attempts/start', {
+        const res = await apiPost<{
+          attempt: TestAttempt;
+          candidate: Candidate;
+          assessment?: Assessment;
+          questions?: AssessmentQuestion[];
+        }>('/attempts/start', {
           assessmentId,
           candidateId,
           studentId,
         });
         setState((prev) => {
           const exists = prev.attempts.some((a) => a.id === res.attempt.id);
+          const nextAssessments = res.assessment
+            ? prev.assessments.some((a) => a.id === res.assessment!.id)
+              ? prev.assessments.map((a) => (a.id === res.assessment!.id ? res.assessment! : a))
+              : [res.assessment, ...prev.assessments]
+            : prev.assessments;
+          const qMap = new Map(prev.questions.map((q) => [q.id, q]));
+          for (const q of res.questions ?? []) {
+            qMap.set(q.id, q);
+          }
           return {
             ...prev,
+            assessments: nextAssessments,
+            questions: Array.from(qMap.values()),
             attempts: exists
               ? prev.attempts.map((a) => (a.id === res.attempt.id ? res.attempt : a))
               : [res.attempt, ...prev.attempts],
@@ -968,18 +1059,76 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [pushToast]
   );
 
-  const updateAttemptState = useCallback((attemptId: string, patch: Partial<TestAttempt>) => {
-    setState((prev) => ({
-      ...prev,
-      attempts: prev.attempts.map((a) => (a.id === attemptId ? { ...a, ...patch } : a)),
-    }));
-    if (attemptSyncTimerRef.current) {
-      window.clearTimeout(attemptSyncTimerRef.current);
-    }
-    attemptSyncTimerRef.current = window.setTimeout(() => {
-      void apiPatch(`/attempts/${attemptId}`, patch).catch(() => {});
-    }, 350);
-  }, []);
+  const flushAttemptSync = useCallback(
+    async (attemptId: string) => {
+      if (attemptSyncTimerRef.current) {
+        window.clearTimeout(attemptSyncTimerRef.current);
+        attemptSyncTimerRef.current = null;
+      }
+      const pending = pendingAttemptPatchesRef.current[attemptId];
+      if (!pending) return;
+      delete pendingAttemptPatchesRef.current[attemptId];
+
+      try {
+        const res = await apiPatch<{
+          attempt?: TestAttempt;
+          expired?: boolean;
+          result?: AssessmentResult | null;
+          candidate?: Candidate;
+        }>(`/attempts/${attemptId}`, pending);
+        if (res.expired) {
+          await refreshBootstrap();
+          return;
+        }
+        if (res.attempt) {
+          setState((prev) => ({
+            ...prev,
+            attempts: prev.attempts.map((a) =>
+              a.id === attemptId
+                ? {
+                    ...a,
+                    remainingSeconds: res.attempt!.remainingSeconds,
+                    warningCount: Math.max(a.warningCount ?? 0, res.attempt!.warningCount ?? 0),
+                    behaviourScore: res.attempt!.behaviourScore,
+                  }
+                : a
+            ),
+          }));
+        }
+      } catch {
+        pendingAttemptPatchesRef.current[attemptId] = mergeAttemptPatch(
+          pending,
+          pendingAttemptPatchesRef.current[attemptId] ?? {}
+        );
+        attemptSyncTimerRef.current = window.setTimeout(() => {
+          void flushAttemptSync(attemptId);
+        }, 1500);
+      }
+    },
+    [refreshBootstrap]
+  );
+
+  const updateAttemptState = useCallback(
+    (attemptId: string, patch: Partial<TestAttempt>) => {
+      setState((prev) => ({
+        ...prev,
+        attempts: prev.attempts.map((a) =>
+          a.id === attemptId ? { ...a, ...mergeAttemptPatch(a, patch) } : a
+        ),
+      }));
+      pendingAttemptPatchesRef.current[attemptId] = mergeAttemptPatch(
+        pendingAttemptPatchesRef.current[attemptId],
+        patch
+      );
+      if (attemptSyncTimerRef.current) {
+        window.clearTimeout(attemptSyncTimerRef.current);
+      }
+      attemptSyncTimerRef.current = window.setTimeout(() => {
+        void flushAttemptSync(attemptId);
+      }, 350);
+    },
+    [flushAttemptSync]
+  );
 
   const executeCodeOnServer = useCallback(
     async (payload: {
@@ -1016,7 +1165,17 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       autoSubmitted = false,
       reason?: TestAttempt['terminationReason']
     ): Promise<AssessmentResult | null> => {
-      const currentAttempt = state.attempts.find((a) => a.id === attemptId);
+      if (attemptSyncTimerRef.current) {
+        window.clearTimeout(attemptSyncTimerRef.current);
+        attemptSyncTimerRef.current = null;
+      }
+      const currentAttempt = stateRef.current.attempts.find((a) => a.id === attemptId);
+      const pending = pendingAttemptPatchesRef.current[attemptId];
+      delete pendingAttemptPatchesRef.current[attemptId];
+      const mergedAnswers = {
+        ...(currentAttempt?.answers ?? {}),
+        ...(pending?.answers ?? {}),
+      };
       try {
         const res = await apiPost<{
           attempt: TestAttempt;
@@ -1025,8 +1184,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }>(`/attempts/${attemptId}/submit`, {
           autoSubmitted,
           terminationReason: reason,
-          answers: currentAttempt?.answers,
-          warningCount: currentAttempt?.warningCount,
+          answers: mergedAnswers,
         });
         await refreshBootstrap();
         pushToast({
@@ -1049,7 +1207,7 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return null;
       }
     },
-    [pushToast, refreshBootstrap, session.role, state.attempts]
+    [pushToast, refreshBootstrap, session.role]
   );
 
   const requestRetest = useCallback(
@@ -1098,7 +1256,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             variant: payload.approve ? 'success' : 'info',
           });
         })
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Retest Review Failed',
+            description: err instanceof Error ? err.message : 'Unable to review retest request.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -1109,7 +1273,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiPost(`/courses/${courseId}/toggle-programming`, {})
         .then(() => refreshBootstrap())
         .then(() => pushToast({ title: 'Course Test Mode Toggled', variant: 'success' }))
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Toggle Failed',
+            description: err instanceof Error ? err.message : 'Unable to update course mode.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -1126,7 +1296,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiPost('/courses/upsert', payload)
         .then(() => refreshBootstrap())
         .then(() => pushToast({ title: `Course Saved (${payload.name})`, variant: 'success' }))
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Course Save Failed',
+            description: err instanceof Error ? err.message : 'Unable to save course.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -1287,7 +1463,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             variant: 'success',
           });
         })
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Schedule Interview Failed',
+            description: err instanceof Error ? err.message : 'Unable to schedule interview.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -1334,9 +1516,15 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (interviewId: string, status: InterviewStatus) => {
       void apiPatch(`/interviews/${interviewId}/status`, { status })
         .then(() => refreshBootstrap())
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Interview Status Update Failed',
+            description: err instanceof Error ? err.message : 'Error',
+            variant: 'error',
+          })
+        );
     },
-    [refreshBootstrap]
+    [pushToast, refreshBootstrap]
   );
 
   const submitEvaluation = useCallback(
@@ -1367,7 +1555,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiPatch(`/templates/${template.id}`, template)
         .then(() => refreshBootstrap())
         .then(() => pushToast({ title: 'Email Template Saved', variant: 'success' }))
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Template Save Failed',
+            description: err instanceof Error ? err.message : 'Unable to save template.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -1410,9 +1604,15 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (ruleId: string) => {
       void apiPost(`/rules/${ruleId}/toggle`, {})
         .then(() => refreshBootstrap())
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Rule Toggle Failed',
+            description: err instanceof Error ? err.message : 'Unable to toggle rule.',
+            variant: 'error',
+          })
+        );
     },
-    [refreshBootstrap]
+    [pushToast, refreshBootstrap]
   );
 
   const createAutomationRule = useCallback(
@@ -1420,7 +1620,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiPost('/rules', rule)
         .then(() => refreshBootstrap())
         .then(() => pushToast({ title: 'Automation Rule Created', variant: 'success' }))
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Rule Save Failed',
+            description: err instanceof Error ? err.message : 'Unable to create rule.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -1447,7 +1653,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             variant: 'success',
           });
         })
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Failed to Share Assessment Link',
+            description: err instanceof Error ? err.message : 'Unable to generate link.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -1473,7 +1685,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             variant: 'success',
           });
         })
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Failed to Share Interview Link',
+            description: err instanceof Error ? err.message : 'Unable to share video call link.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -1491,7 +1709,13 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       void apiPatch('/settings', patch)
         .then(() => refreshBootstrap())
         .then(() => pushToast({ title: 'Platform Settings Updated', variant: 'success' }))
-        .catch(() => {});
+        .catch((err) =>
+          pushToast({
+            title: 'Settings Update Failed',
+            description: err instanceof Error ? err.message : 'Unable to update settings.',
+            variant: 'error',
+          })
+        );
     },
     [pushToast, refreshBootstrap]
   );
@@ -1511,8 +1735,10 @@ export const PortalProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       ...prev,
       notifications: prev.notifications.map((n) => ({ ...n, read: true })),
     }));
-    void apiPost('/notifications/read-all', {}).catch(() => {});
-  }, []);
+    if (session.role !== 'student') {
+      void apiPost('/notifications/read-all', {}).catch(() => {});
+    }
+  }, [session.role]);
 
   const value = useMemo<PortalContextValue>(
     () => ({

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
-import { CONFIG, PROJECT_ROOT } from './config.js';
+import { getAllowedOrigins, PROJECT_ROOT } from './config.js';
 import { adminRouter } from './routes/adminRoutes.js';
 import { authRouter } from './routes/authRoutes.js';
 import { examRouter } from './routes/examRoutes.js';
@@ -10,26 +10,35 @@ import { recruitmentRouter } from './routes/recruitmentRoutes.js';
 
 export function createApp() {
   const app = express();
-  const allowedOrigins = new Set([
-    CONFIG.clientOrigin,
-    'http://localhost:5173',
-    'http://127.0.0.1:5173',
-    `http://localhost:${CONFIG.port}`,
-  ]);
+  app.disable('x-powered-by');
+  const allowedOrigins = getAllowedOrigins();
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), display-capture=(self)');
+    next();
+  });
 
   app.use(
     cors({
       origin: (origin, callback) => {
-        if (!origin || allowedOrigins.has(origin) || process.env.NODE_ENV === 'production') {
+        if (!origin) {
           callback(null, true);
           return;
         }
-        callback(null, true);
+        const normalized = origin.trim().replace(/\/+$/, '');
+        if (allowedOrigins.has(normalized)) {
+          callback(null, true);
+          return;
+        }
+        callback(null, false);
       },
       credentials: true,
     })
   );
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -56,7 +65,8 @@ export function createApp() {
 
   app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     console.error('[KORLANCE API Error]', err);
-    res.status(500).json({ error: err.message || 'Internal Server Error' });
+    const isProd = process.env.NODE_ENV === 'production';
+    res.status(500).json({ error: isProd ? 'Internal Server Error' : err.message || 'Internal Server Error' });
   });
 
   return app;

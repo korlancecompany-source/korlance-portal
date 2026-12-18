@@ -3,9 +3,11 @@ dist/
 server/data/*.db
 server/data/*.db-shm
 server/data/*.db-wal
+server/data/.korlance_secrets.json
 server/.env
 .env
 *.zip
 *.tsbuildinfo
 *.log
 .DS_Store
+korlance-portal-package/

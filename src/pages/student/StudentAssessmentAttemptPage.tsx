@@ -92,6 +92,8 @@ export const StudentAssessmentAttemptPage: React.FC = () => {
   const [cameraRequiredGate, setCameraRequiredGate] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [timerNotice, setTimerNotice] = useState('');
+  const [displayRemainingSeconds, setDisplayRemainingSeconds] = useState<number | null>(null);
+  const [startBlockedReason, setStartBlockedReason] = useState<string | null>(null);
 
   const questions = useMemo(() => {
     if (!assessment) return [];
@@ -131,7 +133,14 @@ export const StudentAssessmentAttemptPage: React.FC = () => {
     if (!assessment || !candidate || !student || attemptId || startingRef.current) return;
     startingRef.current = true;
     void startOrResumeAttempt(assessment.id, candidate.id, student.id).then((att) => {
-      if (att) setAttemptId(att.id);
+      if (att) {
+        setAttemptId(att.id);
+        setDisplayRemainingSeconds(att.remainingSeconds);
+      } else {
+        setStartBlockedReason(
+          'This assessment has already been submitted, closed, or expired. Return to your Student Portal to check status or request a retest.'
+        );
+      }
       startingRef.current = false;
     });
     if (!assessment.requireFullscreen || document.fullscreenElement) {
@@ -455,10 +464,12 @@ export const StudentAssessmentAttemptPage: React.FC = () => {
     endMsRef.current = withinActiveWindow
       ? Math.min(startedMs + fullWindowMs, Date.now() + attempt.remainingSeconds * 1000 + 2000)
       : Date.now() + attempt.remainingSeconds * 1000;
+    setDisplayRemainingSeconds(Math.max(0, Math.ceil((endMsRef.current - Date.now()) / 1000)));
 
     const tick = () => {
       if (endMsRef.current === null) return;
       const next = Math.max(0, Math.ceil((endMsRef.current - Date.now()) / 1000));
+      setDisplayRemainingSeconds(next);
       if (next === 300) {
         setTimerNotice('5 minutes remaining in this assessment.');
       } else if (next === 60) {
@@ -467,15 +478,12 @@ export const StudentAssessmentAttemptPage: React.FC = () => {
 
       if (next <= 0) {
         window.clearInterval(timer);
-        updateAttemptRef.current(attempt.id, { remainingSeconds: 0 });
         if (!hasAutoSubmittedRef.current) {
           hasAutoSubmittedRef.current = true;
-          void submitAttemptRef.current(attempt.id, true).then((res) => {
+          void submitAttemptRef.current(attempt.id, true, 'timer_expired').then((res) => {
             if (res) setSubmittedResult(res);
           });
         }
-      } else {
-        updateAttemptRef.current(attempt.id, { remainingSeconds: next });
       }
     };
 
@@ -775,6 +783,24 @@ export const StudentAssessmentAttemptPage: React.FC = () => {
     );
   }
 
+  if (startBlockedReason) {
+    return (
+      <EmptyState
+        title="Assessment Session Locked or Already Submitted"
+        description={startBlockedReason}
+        action={
+          <button
+            type="button"
+            onClick={() => navigate('/student/assessments')}
+            className="rounded-lg bg-[#7c3aed] px-4 py-2 text-xs font-bold text-white"
+          >
+            Return to Student Portal
+          </button>
+        }
+      />
+    );
+  }
+
   if (!attempt || questions.length === 0) {
     return (
       <div className="min-h-screen flex items-center justify-center text-sm text-[#6f6878]">
@@ -1019,14 +1045,14 @@ export const StudentAssessmentAttemptPage: React.FC = () => {
             <div
               className={cn(
                 'inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 font-mono text-sm font-bold',
-                attempt.remainingSeconds <= 300
+                (displayRemainingSeconds ?? attempt.remainingSeconds) <= 300
                   ? 'border-rose-400/50 bg-rose-500/20 text-rose-200'
                   : 'border-white/15 bg-white/10 text-white'
               )}
               aria-live="polite"
             >
               <Clock className="h-4 w-4 text-[#c4b5fd]" />
-              {formatCountdown(attempt.remainingSeconds)}
+              {formatCountdown(displayRemainingSeconds ?? attempt.remainingSeconds)}
             </div>
 
             {!isFullscreen ? (

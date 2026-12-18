@@ -1,0 +1,11 @@
+node_modules/
+.git/
+dist/
+server/data/
+server/.env
+.env
+*.zip
+*.tsbuildinfo
+*.log
+.DS_Store
+korlance-portal-package/

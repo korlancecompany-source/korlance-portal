@@ -1,7 +1,8 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { db } from '../db.js';
 import { formatTime12Backend, interpolateTemplateText } from '../grading.js';
-import { resolveCourseRow } from '../helpers.js';
+import { resolveCourseRow, resolveSafeOriginUrl } from '../helpers.js';
 import { dispatchCompanyMail } from '../mailer.js';
 import {
   mapActivity,
@@ -16,7 +17,13 @@ import {
   mapStudent,
 } from '../mappers.js';
 import { AuthenticatedRequest, isStudentAuth, requireAuth, requireStaff } from '../middleware.js';
-import { makeId, encryptSecret } from '../security.js';
+import {
+  computeInviteExpiryIso,
+  encryptSecret,
+  isUnsafeSmtpHost,
+  makeId,
+  makeInviteToken,
+} from '../security.js';
 import { CONFIG } from '../config.js';
 
 function saveSenderPasskeyIfProvided(
@@ -30,8 +37,9 @@ function saveSenderPasskeyIfProvided(
   if (!email || !email.includes('@') || !pass) return;
 
   const isGmail = email.endsWith('@gmail.com') || email.endsWith('@googlemail.com');
-  const host = customHost?.trim() || (isGmail ? 'smtp.gmail.com' : CONFIG.envSmtp.host);
-  const port = customPort || (isGmail ? 465 : CONFIG.envSmtp.port);
+  const candidateHost = customHost?.trim() || (isGmail ? 'smtp.gmail.com' : CONFIG.envSmtp.host);
+  const host = isUnsafeSmtpHost(candidateHost) ? 'smtp.gmail.com' : candidateHost;
+  const port = customPort && customPort > 0 && customPort <= 65535 ? customPort : isGmail ? 465 : CONFIG.envSmtp.port;
   const secure = port === 465;
   const encryptedPass = encryptSecret(pass);
   const now = new Date().toISOString();
@@ -193,9 +201,15 @@ export async function createCommAndDispatch(params: {
   };
 }
 
-function getBaseOrigin(originUrl?: string) {
-  const clean = typeof originUrl === 'string' && originUrl.startsWith('http') ? originUrl.replace(/\/+$/, '') : '';
-  return clean || CONFIG.clientOrigin.replace(/\/+$/, '');
+function resolveAuthorizedSenderEmail(rawSender?: string): string {
+  const cleaned = rawSender?.trim().toLowerCase() || '';
+  if (!cleaned) return 'hr@korlance.in';
+  const configured = db
+    .prepare('SELECT email FROM smtp_accounts WHERE LOWER(email) = ?')
+    .get(cleaned) as { email: string } | undefined;
+  if (configured) return configured.email;
+  if (cleaned.endsWith('@korlance.in')) return cleaned;
+  return 'hr@korlance.in';
 }
 
 function createStudentAndCandidateRecord(input: {
@@ -268,10 +282,12 @@ function createStudentAndCandidateRecord(input: {
     .get(studentId) as Row | undefined;
 
   if (existingCand) {
-    const invToken = String(existingCand.invite_token || '') || makeId('inv');
-    db.prepare('UPDATE candidates SET domain = ?, invite_token = ? WHERE id = ?').run(
+    const invToken = String(existingCand.invite_token || '') || makeInviteToken();
+    const expiresAt = String(existingCand.invite_expires_at || '') || computeInviteExpiryIso();
+    db.prepare('UPDATE candidates SET domain = ?, invite_token = ?, invite_expires_at = ? WHERE id = ?').run(
       resolvedDomain,
       invToken,
+      expiresAt,
       String(existingCand.id)
     );
     const updatedCand = db
@@ -292,14 +308,22 @@ function createStudentAndCandidateRecord(input: {
       : db.prepare("SELECT * FROM campaigns ORDER BY CASE WHEN status = 'Active' THEN 0 ELSE 1 END, created_at DESC LIMIT 1").get()
   ) as Row | undefined;
 
-  const candCount = (db.prepare('SELECT COUNT(*) AS c FROM candidates').get() as { c: number }).c;
-  const appId = `KRL-2026-${String(candCount + 101).padStart(4, '0')}-${Math.floor(10 + Math.random() * 89)}`;
+  const seqBase =
+    (db.prepare('SELECT COALESCE(MAX(rowid), 0) AS maxRow FROM candidates').get() as { maxRow: number })
+      .maxRow + 101;
+  let seq = seqBase;
+  let appId = `KRL-2026-${String(seq).padStart(4, '0')}-${crypto.randomInt(10, 99)}`;
+  while (db.prepare('SELECT 1 FROM candidates WHERE application_id = ?').get(appId)) {
+    seq += 1;
+    appId = `KRL-2026-${String(seq).padStart(4, '0')}-${crypto.randomInt(10, 99)}`;
+  }
   const candidateId = makeId('cand');
-  const inviteToken = makeId('inv');
+  const inviteToken = makeInviteToken();
+  const inviteExpiresAt = computeInviteExpiryIso();
 
   db.prepare(
-    `INSERT INTO candidates (id, application_id, student_id, campaign_id, campaign_name, domain, registration_date, current_round, assessment_status, selection_status, assigned_hr_id, round2_unlocked, round2_status, technical_evaluation_status, hr_evaluation_status, final_decision, documents_json, notes_json, retest_approved, retest_count, invite_token)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'Pending', 'Pending', 'Pending', 'Pending', ?, ?, 0, 0, ?)`
+    `INSERT INTO candidates (id, application_id, student_id, campaign_id, campaign_name, domain, registration_date, current_round, assessment_status, selection_status, assigned_hr_id, round2_unlocked, round2_status, technical_evaluation_status, hr_evaluation_status, final_decision, documents_json, notes_json, retest_approved, retest_count, invite_token, invite_expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'Pending', 'Pending', 'Pending', 'Pending', ?, ?, 0, 0, ?, ?)`
   ).run(
     candidateId,
     appId,
@@ -323,7 +347,8 @@ function createStudentAndCandidateRecord(input: {
       },
     ]),
     JSON.stringify([]),
-    inviteToken
+    inviteToken,
+    inviteExpiresAt
   );
 
   addActivityEvent({
@@ -349,13 +374,14 @@ function createStudentAndCandidateRecord(input: {
 function findAssessmentForDomain(domain: string) {
   const rows = db.prepare('SELECT * FROM assessments').all() as Row[];
   const needle = domain.trim().toLowerCase();
+  if (!needle) return null;
   const isLive = (a: Row) => String(a.status) === 'Active' || String(a.status) === 'Scheduled';
   return (
     rows.find((a) => isLive(a) && String(a.domain).toLowerCase() === needle) ??
     rows.find((a) => isLive(a) && String(a.domain).toLowerCase().includes(needle)) ??
     rows.find((a) => String(a.domain).toLowerCase() === needle) ??
     rows.find((a) => String(a.domain).toLowerCase().includes(needle)) ??
-    rows[0]
+    null
   );
 }
 
@@ -366,6 +392,10 @@ recruitmentRouter.post('/candidates', requireStaff(['admin', 'hr']), async (req:
   const domain = String(req.body?.domain || req.body?.interestedDomain || '').trim();
   if (!fullName || !email || !domain) {
     res.status(400).json({ error: 'Student fullName, email, and domain are required.' });
+    return;
+  }
+  if (!resolveCourseRow(domain)) {
+    res.status(400).json({ error: `Unknown domain or course '${domain}'. Add it in Admin -> Courses first.` });
     return;
   }
 
@@ -389,7 +419,7 @@ recruitmentRouter.post('/candidates', requireStaff(['admin', 'hr']), async (req:
   if (req.body?.sendInviteOnCreate) {
     const asmRow = findAssessmentForDomain(result.candidate.domain);
     if (asmRow) {
-      const origin = getBaseOrigin(req.body?.originUrl);
+      const origin = resolveSafeOriginUrl(req.body?.originUrl, req);
       const relativeLink = `/assessment-invite/${result.candidate.id}/${String(asmRow.id)}?token=${result.inviteToken}`;
       const inviteUrl = `${origin}${relativeLink}`;
 
@@ -441,11 +471,14 @@ recruitmentRouter.post('/candidates/bulk-import', requireStaff(['admin', 'hr']),
   const actorName = req.auth?.tokenType === 'staff' ? req.auth.name : 'KORLANCE HR';
   const sendRound1Now = req.body?.sendRound1Now !== false;
   const prepareOnly = Boolean(req.body?.prepareOnly);
-  const senderEmail = req.body?.senderEmail ? String(req.body.senderEmail).trim().toLowerCase() : undefined;
+  const rawSender = req.body?.senderEmail
+    ? String(req.body.senderEmail).trim().toLowerCase()
+    : undefined;
   const senderPasskey = req.body?.senderPasskey ? String(req.body.senderPasskey) : undefined;
-  const origin = getBaseOrigin(req.body?.originUrl);
+  const origin = resolveSafeOriginUrl(req.body?.originUrl, req);
 
-  saveSenderPasskeyIfProvided(senderEmail, senderPasskey);
+  saveSenderPasskeyIfProvided(rawSender, senderPasskey);
+  const senderEmail = rawSender ? resolveAuthorizedSenderEmail(rawSender) : undefined;
 
   let createdCount = 0;
   let updatedCount = 0;
@@ -609,8 +642,10 @@ recruitmentRouter.post(
   async (req: AuthenticatedRequest, res) => {
     const id = String(req.params.id);
     const nextStatus = String(req.body?.status || '').trim();
-    const senderEmail = req.body?.senderEmail ? String(req.body.senderEmail) : undefined;
-    const origin = getBaseOrigin(req.body?.originUrl);
+    const senderEmail = req.body?.senderEmail
+      ? resolveAuthorizedSenderEmail(String(req.body.senderEmail))
+      : undefined;
+    const origin = resolveSafeOriginUrl(req.body?.originUrl, req);
 
     const cand = db.prepare('SELECT * FROM candidates WHERE id = ?').get(id) as Row | undefined;
     if (!cand) {
@@ -673,8 +708,11 @@ recruitmentRouter.post(
       const ivRow = db
         .prepare('SELECT * FROM interviews WHERE candidate_id = ? ORDER BY date DESC LIMIT 1')
         .get(id) as Row | undefined;
-      const invToken = String(cand.invite_token || '') || makeId('inv');
-      const actionLink = ivRow
+      const isRejected = nextStatus === 'Rejected';
+      const invToken = !isRejected ? String(cand.invite_token || '') || makeInviteToken() : '';
+      const actionLink = isRejected
+        ? undefined
+        : ivRow
         ? `/interview-invite/${id}/${String(ivRow.id)}?token=${invToken}`
         : asmRow
           ? `/assessment-invite/${id}/${String(asmRow.id)}?token=${invToken}`
@@ -690,7 +728,11 @@ recruitmentRouter.post(
         ruleName: `Status Trigger (${nextStatus})`,
         triggerEvent,
         actionLink,
-        actionLabel: ivRow ? 'Open Round 2 Interview Room' : 'Open Student Portal Link',
+        actionLabel: isRejected
+          ? undefined
+          : ivRow
+          ? 'Open Round 2 Interview Room'
+          : 'Open Student Portal Link',
         vars: {
           student_name: String(stu.full_name),
           application_id: String(cand.application_id),
@@ -872,19 +914,26 @@ recruitmentRouter.post(
       return;
     }
 
-    const invToken = String(cand.invite_token || '') || makeId('inv');
-    if (!cand.invite_token) {
-      db.prepare('UPDATE candidates SET invite_token = ? WHERE id = ?').run(invToken, id);
+    const invToken = String(cand.invite_token || '') || makeInviteToken();
+    const expiresAt = String(cand.invite_expires_at || '') || computeInviteExpiryIso();
+    if (!cand.invite_token || !cand.invite_expires_at) {
+      db.prepare('UPDATE candidates SET invite_token = ?, invite_expires_at = ? WHERE id = ?').run(
+        invToken,
+        expiresAt,
+        id
+      );
     }
 
     db.prepare(
       "UPDATE candidates SET assessment_status = 'Invited', current_round = 'Round 1 Assessment' WHERE id = ?"
     ).run(id);
 
-    const origin = getBaseOrigin(req.body?.originUrl);
+    const origin = resolveSafeOriginUrl(req.body?.originUrl, req);
     const relativeLink = `/assessment-invite/${id}/${String(asmRow.id)}?token=${invToken}`;
     const fullUrl = `${origin}${relativeLink}`;
-    const senderEmail = req.body?.senderEmail ? String(req.body.senderEmail) : undefined;
+    const senderEmail = req.body?.senderEmail
+      ? resolveAuthorizedSenderEmail(String(req.body.senderEmail))
+      : undefined;
     const actor = req.auth?.tokenType === 'staff' ? req.auth.name : 'KORLANCE HR';
 
     addActivityEvent({
@@ -902,7 +951,7 @@ recruitmentRouter.post(
       candidateName: String(stu.full_name),
       recipientEmail: String(stu.email),
       senderEmail,
-      templateKey: 'assessment-invitation',
+      templateKey: 'assessment_invitation',
       templateNameFallback: 'Assessment Invitation',
       ruleName: 'HR Round 1 Assessment Dispatch',
       triggerEvent: 'ASSESSMENT_SCHEDULED',
@@ -945,8 +994,10 @@ recruitmentRouter.post(
     const round = String(req.body?.round || 'Technical Interview');
     const interviewerId = String(req.body?.interviewerId || 'usr-hr-1');
     const interviewerName = String(req.body?.interviewerName || 'KORLANCE HR Panel');
-    const senderEmail = req.body?.senderEmail ? String(req.body.senderEmail) : undefined;
-    const origin = getBaseOrigin(req.body?.originUrl);
+    const senderEmail = req.body?.senderEmail
+      ? resolveAuthorizedSenderEmail(String(req.body.senderEmail))
+      : undefined;
+    const origin = resolveSafeOriginUrl(req.body?.originUrl, req);
 
     const cand = db.prepare('SELECT * FROM candidates WHERE id = ?').get(id) as Row | undefined;
     if (!cand || !date) {
@@ -954,7 +1005,8 @@ recruitmentRouter.post(
       return;
     }
     const stu = db.prepare('SELECT * FROM students WHERE id = ?').get(String(cand.student_id)) as Row;
-    const invToken = String(cand.invite_token || '') || makeId('inv');
+    const invToken = String(cand.invite_token || '') || makeInviteToken();
+    const expiresAt = String(cand.invite_expires_at || '') || computeInviteExpiryIso();
 
     const interviewId = makeId('int');
     const relativeLink = `/interview-invite/${id}/${interviewId}?token=${invToken}`;
@@ -981,8 +1033,8 @@ recruitmentRouter.post(
     const scheduledStatus =
       round === 'Technical Interview' ? 'Technical Interview Scheduled' : 'HR Interview Scheduled';
     db.prepare(
-      `UPDATE candidates SET round2_unlocked = 1, round2_status = 'Unlocked', selection_status = ?, current_round = 'Round 2 Interview', invite_token = ? WHERE id = ?`
-    ).run(scheduledStatus, invToken, id);
+      `UPDATE candidates SET round2_unlocked = 1, round2_status = 'Unlocked', selection_status = ?, current_round = 'Round 2 Interview', invite_token = ?, invite_expires_at = ? WHERE id = ?`
+    ).run(scheduledStatus, invToken, expiresAt, id);
 
     const actor = req.auth?.tokenType === 'staff' ? req.auth.name : 'KORLANCE HR';
     addActivityEvent({
@@ -1041,7 +1093,8 @@ recruitmentRouter.post(
       return;
     }
     const stu = db.prepare('SELECT * FROM students WHERE id = ?').get(String(cand.student_id)) as Row;
-    const invToken = String(cand.invite_token || '') || makeId('inv');
+    const invToken = String(cand.invite_token || '') || makeInviteToken();
+    const expiresAt = String(cand.invite_expires_at || '') || computeInviteExpiryIso();
 
     let ivRow = (
       req.body?.interviewId
@@ -1082,13 +1135,15 @@ recruitmentRouter.post(
         ? 'Technical Interview Scheduled'
         : 'HR Interview Scheduled';
     db.prepare(
-      "UPDATE candidates SET round2_unlocked = 1, round2_status = 'Unlocked', selection_status = CASE WHEN selection_status IN ('Registered', 'Assessment Scheduled', 'Assessment Submitted', 'Round 1 Completed', 'Shortlisted', 'Selected for Round 2') THEN ? ELSE selection_status END, invite_token = ? WHERE id = ?"
-    ).run(shareStatus, invToken, id);
+      "UPDATE candidates SET round2_unlocked = 1, round2_status = 'Unlocked', selection_status = CASE WHEN selection_status IN ('Registered', 'Assessment Scheduled', 'Assessment Submitted', 'Round 1 Completed', 'Shortlisted', 'Selected for Round 2') THEN ? ELSE selection_status END, invite_token = ?, invite_expires_at = ? WHERE id = ?"
+    ).run(shareStatus, invToken, expiresAt, id);
 
-    const origin = getBaseOrigin(req.body?.originUrl);
+    const origin = resolveSafeOriginUrl(req.body?.originUrl, req);
     const relativeLink = String(ivRow.meeting_link);
     const fullUrl = `${origin}${relativeLink}`;
-    const senderEmail = req.body?.senderEmail ? String(req.body.senderEmail) : undefined;
+    const senderEmail = req.body?.senderEmail
+      ? resolveAuthorizedSenderEmail(String(req.body.senderEmail))
+      : undefined;
 
     const { log, mailOutcome } = await createCommAndDispatch({
       candidateId: id,
@@ -1135,7 +1190,7 @@ recruitmentRouter.post('/interviews', requireStaff(['admin', 'hr']), async (req:
   const round = String(req.body?.round || 'Technical Interview');
   const interviewerId = String(req.body?.interviewerId || 'usr-hr-1');
   const interviewerName = String(req.body?.interviewerName || 'KORLANCE HR Panel');
-  const origin = getBaseOrigin(req.body?.originUrl);
+  const origin = resolveSafeOriginUrl(req.body?.originUrl, req);
 
   const cand = db.prepare('SELECT * FROM candidates WHERE id = ?').get(candidateId) as Row | undefined;
   if (!cand || !date) {
@@ -1143,7 +1198,8 @@ recruitmentRouter.post('/interviews', requireStaff(['admin', 'hr']), async (req:
     return;
   }
   const stu = db.prepare('SELECT * FROM students WHERE id = ?').get(String(cand.student_id)) as Row;
-  const invToken = String(cand.invite_token || '') || makeId('inv');
+  const invToken = String(cand.invite_token || '') || makeInviteToken();
+  const expiresAt = String(cand.invite_expires_at || '') || computeInviteExpiryIso();
   const id = makeId('int');
   const relativeLink = `/interview-invite/${candidateId}/${id}?token=${invToken}`;
 
@@ -1168,8 +1224,8 @@ recruitmentRouter.post('/interviews', requireStaff(['admin', 'hr']), async (req:
   const createIvStatus =
     round === 'Technical Interview' ? 'Technical Interview Scheduled' : 'HR Interview Scheduled';
   db.prepare(
-    "UPDATE candidates SET round2_unlocked = 1, round2_status = 'Unlocked', selection_status = ?, current_round = ?, invite_token = ? WHERE id = ?"
-  ).run(createIvStatus, round, invToken, candidateId);
+    "UPDATE candidates SET round2_unlocked = 1, round2_status = 'Unlocked', selection_status = ?, current_round = ?, invite_token = ?, invite_expires_at = ? WHERE id = ?"
+  ).run(createIvStatus, round, invToken, expiresAt, candidateId);
 
   const actor = req.auth?.tokenType === 'staff' ? req.auth.name : 'KORLANCE HR';
   addActivityEvent({
@@ -1185,8 +1241,10 @@ recruitmentRouter.post('/interviews', requireStaff(['admin', 'hr']), async (req:
     candidateId,
     candidateName: String(stu.full_name),
     recipientEmail: String(stu.email),
-    senderEmail: req.body?.senderEmail ? String(req.body.senderEmail) : undefined,
-    templateKey: 'interview-invitation',
+    senderEmail: req.body?.senderEmail
+      ? resolveAuthorizedSenderEmail(String(req.body.senderEmail))
+      : undefined,
+    templateKey: 'interview_invitation',
     templateNameFallback: 'Interview Invitation',
     ruleName: 'Interview Schedule Notification',
     triggerEvent: 'INTERVIEW_SCHEDULED',
@@ -1334,11 +1392,12 @@ recruitmentRouter.patch(
       return;
     }
 
-    const senderEmail = req.body?.senderEmail
-      ? String(req.body.senderEmail).trim().toLowerCase()
-      : String(existing.sender_email);
+    const rawSender = req.body?.senderEmail ? String(req.body.senderEmail).trim().toLowerCase() : '';
     const senderPasskey = req.body?.senderPasskey ? String(req.body.senderPasskey) : undefined;
-    saveSenderPasskeyIfProvided(senderEmail, senderPasskey);
+    saveSenderPasskeyIfProvided(rawSender || undefined, senderPasskey);
+    const senderEmail = rawSender
+      ? resolveAuthorizedSenderEmail(rawSender)
+      : String(existing.sender_email);
     const subject = req.body?.subject ? String(req.body.subject) : String(existing.subject);
     const bodyPreview =
       req.body?.bodyPreview !== undefined ? String(req.body.bodyPreview) : String(existing.body_preview);
@@ -1376,9 +1435,10 @@ recruitmentRouter.post(
   async (req: AuthenticatedRequest, res) => {
     const autoLogIds = Array.isArray(req.body?.autoLogIds) ? req.body.autoLogIds.map(String) : [];
     const manualLogIds = Array.isArray(req.body?.manualLogIds) ? req.body.manualLogIds.map(String) : [];
-    const customSender = req.body?.senderEmail ? String(req.body.senderEmail).trim().toLowerCase() : '';
+    const rawCustomSender = req.body?.senderEmail ? String(req.body.senderEmail).trim().toLowerCase() : '';
     const senderPasskey = req.body?.senderPasskey ? String(req.body.senderPasskey) : undefined;
-    saveSenderPasskeyIfProvided(customSender || undefined, senderPasskey);
+    saveSenderPasskeyIfProvided(rawCustomSender || undefined, senderPasskey);
+    const customSender = rawCustomSender ? resolveAuthorizedSenderEmail(rawCustomSender) : '';
 
     let sentCount = 0;
     let failedCount = 0;
@@ -1522,13 +1582,25 @@ recruitmentRouter.patch('/proctoring/:id/review', requireStaff(['admin', 'hr']),
   res.json({ proctoringRecord: row ? mapProctoring(row) : null });
 });
 
-// 10. Notifications
-recruitmentRouter.post('/notifications/:id/read', (req, res) => {
-  db.prepare('UPDATE notifications SET read = 1 WHERE id = ?').run(String(req.params.id));
+// 10. Notifications (Staff notifications cannot be dismissed by students)
+recruitmentRouter.post('/notifications/:id/read', (req: AuthenticatedRequest, res) => {
+  const id = String(req.params.id);
+  const row = db.prepare('SELECT roles_json FROM notifications WHERE id = ?').get(id) as
+    | { roles_json: string }
+    | undefined;
+  if (!row) {
+    res.json({ ok: true });
+    return;
+  }
+  if (isStudentAuth(req.auth) && !row.roles_json.includes('student')) {
+    res.status(403).json({ error: 'Students cannot dismiss staff notifications.' });
+    return;
+  }
+  db.prepare('UPDATE notifications SET read = 1 WHERE id = ?').run(id);
   res.json({ ok: true });
 });
 
-recruitmentRouter.post('/notifications/read-all', (_req, res) => {
+recruitmentRouter.post('/notifications/read-all', requireStaff(['admin', 'hr']), (_req, res) => {
   db.prepare('UPDATE notifications SET read = 1').run();
   res.json({ ok: true });
 });

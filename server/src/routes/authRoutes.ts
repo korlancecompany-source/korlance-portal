@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db.js';
 import { AuthenticatedRequest, requireAuth } from '../middleware.js';
-import { makeId, signToken, verifyPassword } from '../security.js';
+import { checkRateLimit, safeTimingEqual, signToken, verifyPassword } from '../security.js';
 import { buildBootstrapStateForAuth } from '../helpers.js';
 
 type Row = Record<string, unknown>;
@@ -11,6 +11,15 @@ export const authRouter = Router();
 authRouter.post('/login', (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+
+  const rl = checkRateLimit(`login:${clientIp}:${email}`, 20, 5 * 60_000);
+  if (!rl.allowed) {
+    res.status(429).json({
+      error: `Too many login attempts. Try again in ${rl.retryAfterSeconds}s.`,
+    });
+    return;
+  }
 
   if (!email || !password) {
     res.status(400).json({ error: 'Email ID and password are required.' });
@@ -93,9 +102,18 @@ authRouter.get('/me', requireAuth, (req: AuthenticatedRequest, res) => {
 authRouter.post('/student-invite', (req, res) => {
   const candidateId = String(req.body?.candidateId || '').trim();
   const tokenParam = String(req.body?.token || '').trim();
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
 
-  if (!candidateId) {
-    res.status(400).json({ error: 'Missing candidate reference in invite link.' });
+  const rl = checkRateLimit(`invite:${clientIp}`, 30, 5 * 60_000);
+  if (!rl.allowed) {
+    res.status(429).json({
+      error: `Too many invitation verification attempts. Try again in ${rl.retryAfterSeconds}s.`,
+    });
+    return;
+  }
+
+  if (!candidateId || !tokenParam) {
+    res.status(400).json({ error: 'Missing candidate reference or invite token.' });
     return;
   }
 
@@ -108,8 +126,14 @@ authRouter.post('/student-invite', (req, res) => {
   }
 
   const storedToken = String(cand.invite_token || '');
-  if (storedToken && tokenParam !== storedToken) {
+  if (!storedToken || !safeTimingEqual(tokenParam, storedToken)) {
     res.status(403).json({ error: 'Invalid or missing student invite token.' });
+    return;
+  }
+
+  const expiresAt = cand.invite_expires_at ? Date.parse(String(cand.invite_expires_at)) : NaN;
+  if (Number.isFinite(expiresAt) && expiresAt < Date.now()) {
+    res.status(403).json({ error: 'This invite link has expired. Please request a fresh invite from HR.' });
     return;
   }
 
@@ -122,18 +146,13 @@ authRouter.post('/student-invite', (req, res) => {
     return;
   }
 
-  if (!storedToken) {
-    const newInv = makeId('inv');
-    db.prepare('UPDATE candidates SET invite_token = ? WHERE id = ?').run(newInv, candidateId);
-  }
-
   const jwt = signToken(
     {
       tokenType: 'student_invite',
       studentId: stu.id,
       candidateId: String(cand.id),
     },
-    7 * 24 * 3600
+    12 * 3600
   );
 
   res.json({

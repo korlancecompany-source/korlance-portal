@@ -119,5 +119,80 @@ export function verifyToken<T extends PortalTokenPayload = PortalTokenPayload>(
 }
 
 export function makeId(prefix: string): string {
-  return `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  return `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+}
+
+export function makeInviteToken(): string {
+  return `inv-${crypto.randomBytes(24).toString('base64url')}`;
+}
+
+export function computeInviteExpiryIso(days = CONFIG.inviteTokenTtlDays): string {
+  return new Date(Date.now() + Math.max(1, days) * 24 * 3600 * 1000).toISOString();
+}
+
+export function safeTimingEqual(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+const rateLimitStore = new Map<string, number[]>();
+
+export function checkRateLimit(
+  key: string,
+  maxRequests: number,
+  windowMs: number
+): { allowed: boolean; retryAfterSeconds: number } {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const existing = rateLimitStore.get(key) || [];
+  const active = existing.filter((ts) => ts > cutoff);
+
+  if (active.length >= maxRequests) {
+    const oldest = active[0] ?? now;
+    const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    rateLimitStore.set(key, active);
+    return { allowed: false, retryAfterSeconds };
+  }
+
+  active.push(now);
+  rateLimitStore.set(key, active);
+
+  // Periodic cleanup to keep memory bounded
+  if (rateLimitStore.size > 5000) {
+    for (const [k, list] of rateLimitStore.entries()) {
+      const valid = list.filter((ts) => ts > cutoff);
+      if (valid.length === 0) rateLimitStore.delete(k);
+      else rateLimitStore.set(k, valid);
+    }
+  }
+
+  return { allowed: true, retryAfterSeconds: 0 };
+}
+
+export function isUnsafeSmtpHost(hostRaw: string): boolean {
+  const host = hostRaw.trim().toLowerCase();
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  // Reject IPv4 loopback, link-local (169.254.0.0/16), RFC1918 private ranges
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+  }
+  return false;
 }
