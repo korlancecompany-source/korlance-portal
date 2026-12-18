@@ -7,6 +7,7 @@ import {
   SEED_COURSES,
   SEED_EMAIL_TEMPLATES,
   SEED_EXTENDED_QUESTIONS,
+  SEED_FINANCE_QUESTIONS,
 } from './seedData.js';
 
 export function ensureDatabaseSeeded() {
@@ -113,13 +114,13 @@ export function ensureDatabaseSeeded() {
     );
   }
 
-  // 3. Seed 19 Official Courses if empty
+  // 3. Seed Official Courses if empty
   const courseCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM courses').get() as { cnt: number };
+  const insertCourse = db.prepare(`
+    INSERT OR IGNORE INTO courses (id, name, category, programming_enabled, qna_count, qna_max_marks, coding_count, coding_max_marks, behaviour_max_marks, total_max_marks, duration_minutes, active, aliases_json, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
   if (courseCountRow.cnt === 0) {
-    const insertCourse = db.prepare(`
-      INSERT INTO courses (id, name, category, programming_enabled, qna_count, qna_max_marks, coding_count, coding_max_marks, behaviour_max_marks, total_max_marks, duration_minutes, active, aliases_json, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
     for (const c of SEED_COURSES) {
       insertCourse.run(
         c.id,
@@ -138,16 +139,36 @@ export function ensureDatabaseSeeded() {
         now
       );
     }
+  } else {
+    const finCourse = SEED_COURSES.find((c) => c.id === 'crs-20');
+    if (finCourse) {
+      insertCourse.run(
+        finCourse.id,
+        finCourse.name,
+        finCourse.category,
+        finCourse.programmingEnabled ? 1 : 0,
+        finCourse.qnaCount,
+        finCourse.qnaMaxMarks,
+        finCourse.codingCount,
+        finCourse.codingMaxMarks,
+        finCourse.behaviourMaxMarks,
+        finCourse.totalMaxMarks,
+        finCourse.durationMinutes,
+        finCourse.active ? 1 : 0,
+        JSON.stringify(finCourse.aliases),
+        now
+      );
+    }
   }
 
-  // 4. Seed Questions Bank if empty
+  // 4. Seed Questions Bank if empty (plus Finance bank idempotently)
   const qCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM questions').get() as { cnt: number };
+  const insertQ = db.prepare(`
+    INSERT OR IGNORE INTO questions (id, type, prompt, domain, topic, difficulty, marks, options_json, correct_answer_json, explanation, starter_code, coding_languages_json, starter_code_by_lang_json, test_cases_json, sample_input, sample_output, constraints_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
   if (qCountRow.cnt === 0) {
-    const insertQ = db.prepare(`
-      INSERT INTO questions (id, type, prompt, domain, topic, difficulty, marks, options_json, correct_answer_json, explanation, starter_code, coding_languages_json, starter_code_by_lang_json, test_cases_json, sample_input, sample_output, constraints_json, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    for (const q of [...SEED_CORE_QUESTIONS, ...SEED_EXTENDED_QUESTIONS]) {
+    for (const q of [...SEED_CORE_QUESTIONS, ...SEED_EXTENDED_QUESTIONS, ...SEED_FINANCE_QUESTIONS]) {
       insertQ.run(
         q.id,
         q.type,
@@ -189,6 +210,29 @@ export function ensureDatabaseSeeded() {
         cq.sampleOutput,
         JSON.stringify(cq.constraints),
         cq.createdAt
+      );
+    }
+  } else {
+    for (const q of SEED_FINANCE_QUESTIONS) {
+      insertQ.run(
+        q.id,
+        q.type,
+        q.prompt,
+        q.domain,
+        q.topic,
+        q.difficulty,
+        q.marks,
+        JSON.stringify(q.options),
+        JSON.stringify(q.correctAnswer),
+        q.explanation,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        q.createdAt
       );
     }
   }
@@ -247,66 +291,77 @@ export function ensureDatabaseSeeded() {
     );
   }
 
-  // 6. Seed 19 Course Assessments if empty
+  // 6. Seed Course Assessments if empty (and ensure Finance assessment exists idempotently)
   const asmCountRow = db.prepare('SELECT COUNT(*) AS cnt FROM assessments').get() as { cnt: number };
-  if (asmCountRow.cnt === 0) {
-    const insertAsm = db.prepare(`
-      INSERT INTO assessments (id, title, description, campaign_id, domain, round, duration_minutes, start_date, end_date, total_questions, total_marks, pass_percentage, negative_marking, negative_mark_value, randomize_questions, randomize_options, allow_question_navigation, review_before_submit, require_fullscreen, require_camera, require_microphone, instructions_json, question_ids_json, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    const coreIds = SEED_CORE_QUESTIONS.map((q) => q.id);
-    const extIds = SEED_EXTENDED_QUESTIONS.map((q) => q.id);
-    SEED_COURSES.forEach((course, idx) => {
-      const id =
-        course.id === 'crs-01'
-          ? 'asm-101'
-          : course.id === 'crs-03'
-          ? 'asm-102'
-          : `asm-crs-${String(idx + 1).padStart(2, '0')}`;
-      const codingId =
-        course.id === 'crs-02' || course.id === 'crs-04'
-          ? 'q-code-twosum'
-          : 'q-code-dedup';
-      const qIds = course.programmingEnabled ? [...coreIds, codingId] : [...coreIds, ...extIds];
-      const desc = course.programmingEnabled
-        ? `Round 1 Screening for ${course.name}: 20 QnA (20 marks) + 1 Multi-Language Coding Compiler problem in Java/C/C++/Python (20 marks) + 10 Behaviour marks = 50 Total Marks.`
-        : `Round 1 MCQ Assessment for ${course.name}: 30 QnA (20 core + 10 extended = 40 marks) + 10 Behaviour marks = 50 Total Marks.`;
-      const instructions = [
-        'Mandatory camera check & agreement required on both phone and laptop before starting.',
-        'Do not exit Full-Screen mode during the assessment. Every exit logs a warning; more than 3 exits triggers automatic submission and 0/10 Behaviour marks.',
-        'Copy, Paste, Cut, and Right-Click are blocked throughout the entire test.',
-        course.programmingEnabled
-          ? 'Scoring: 20 QnA (20 marks) + 1 Multi-Language Coding (20 marks) + 10 Behaviour = 50 Total Marks.'
-          : 'Scoring: 30 QnA (20 Core x 1 + 10 Extended x 2 = 40 marks) + 10 Behaviour = 50 Total Marks.',
-      ];
+  const coreIds = SEED_CORE_QUESTIONS.map((q) => q.id);
+  const extIds = SEED_EXTENDED_QUESTIONS.map((q) => q.id);
+  const finIds = SEED_FINANCE_QUESTIONS.map((q) => q.id);
+  const insertAsm = db.prepare(`
+    INSERT OR IGNORE INTO assessments (id, title, description, campaign_id, domain, round, duration_minutes, start_date, end_date, total_questions, total_marks, pass_percentage, negative_marking, negative_mark_value, randomize_questions, randomize_options, allow_question_navigation, review_before_submit, require_fullscreen, require_camera, require_microphone, instructions_json, question_ids_json, status)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const seedSingleCourseAssessment = (course: (typeof SEED_COURSES)[number], idx: number) => {
+    const id =
+      course.id === 'crs-01'
+        ? 'asm-101'
+        : course.id === 'crs-03'
+        ? 'asm-102'
+        : `asm-crs-${String(idx + 1).padStart(2, '0')}`;
+    const codingId =
+      course.id === 'crs-02' || course.id === 'crs-04'
+        ? 'q-code-twosum'
+        : 'q-code-dedup';
+    const qIds = course.programmingEnabled
+      ? [...coreIds, codingId]
+      : course.id === 'crs-20'
+      ? [...coreIds, ...finIds]
+      : [...coreIds, ...extIds];
+    const desc = course.programmingEnabled
+      ? `Round 1 Screening for ${course.name}: 20 QnA (20 marks) + 1 Multi-Language Coding Compiler problem in Java/C/C++/Python (20 marks) + 10 Behaviour marks = 50 Total Marks.`
+      : `Round 1 MCQ Assessment for ${course.name}: 30 QnA (20 core + 10 extended = 40 marks) + 10 Behaviour marks = 50 Total Marks.`;
+    const instructions = [
+      'Mandatory camera check & agreement required on both phone and laptop before starting.',
+      'Do not exit Full-Screen mode during the assessment. Every exit logs a warning; more than 3 exits triggers automatic submission and 0/10 Behaviour marks.',
+      'Copy, Paste, Cut, and Right-Click are blocked throughout the entire test.',
+      course.programmingEnabled
+        ? 'Scoring: 20 QnA (20 marks) + 1 Multi-Language Coding (20 marks) + 10 Behaviour = 50 Total Marks.'
+        : 'Scoring: 30 QnA (20 Core x 1 + 10 Extended x 2 = 40 marks) + 10 Behaviour = 50 Total Marks.',
+    ];
 
-      insertAsm.run(
-        id,
-        `${course.name} – Round 1 Assessment`,
-        desc,
-        'cmp-01',
-        course.name,
-        'Round 1 Assessment',
-        course.durationMinutes,
-        '2026-12-08',
-        '2027-06-30',
-        qIds.length,
-        50,
-        60,
-        0,
-        0,
-        1,
-        1,
-        1,
-        1,
-        1,
-        1,
-        0,
-        JSON.stringify(instructions),
-        JSON.stringify(qIds),
-        'Active'
-      );
-    });
+    insertAsm.run(
+      id,
+      `${course.name} – Round 1 Assessment`,
+      desc,
+      'cmp-01',
+      course.name,
+      'Round 1 Assessment',
+      course.durationMinutes,
+      '2026-12-08',
+      '2027-06-30',
+      qIds.length,
+      50,
+      60,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      0,
+      JSON.stringify(instructions),
+      JSON.stringify(qIds),
+      'Active'
+    );
+  };
+  if (asmCountRow.cnt === 0) {
+    SEED_COURSES.forEach(seedSingleCourseAssessment);
+  } else {
+    const finIdx = SEED_COURSES.findIndex((c) => c.id === 'crs-20');
+    if (finIdx >= 0) {
+      seedSingleCourseAssessment(SEED_COURSES[finIdx], finIdx);
+    }
   }
 
   // 7. Seed Email Templates if empty

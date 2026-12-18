@@ -315,6 +315,22 @@ export const DEFAULT_COURSES: CourseConfig[] = [
     aliases: ['Civil CAD', 'SketchUp', 'Revit', 'Architecture CAD'],
     updatedAt: NOW_ISO,
   },
+  {
+    id: 'crs-20',
+    name: 'Finance',
+    category: 'Non-IT',
+    programmingEnabled: false,
+    qnaCount: 30,
+    qnaMaxMarks: 40,
+    codingCount: 0,
+    codingMaxMarks: 0,
+    behaviourMaxMarks: 10,
+    totalMaxMarks: 50,
+    durationMinutes: 40,
+    active: true,
+    aliases: ['Finance', 'FinTech', 'Corporate Finance', 'Financial Analysis'],
+    updatedAt: NOW_ISO,
+  },
 ];
 
 /** Behaviour mark out of 10: 0 warnings -> 10, 1..3 warnings -> 5, >3 warnings -> 0 (auto-submit). */
@@ -793,8 +809,123 @@ function makeExtended10NonItQna(): AssessmentQuestion[] {
   }));
 }
 
+function makeFinance10Qna(): AssessmentQuestion[] {
+  const specs: Array<[string, string, string[], string]> = [
+    [
+      'In corporate financial analysis, which statement reports a company’s assets, liabilities, and shareholders’ equity at a specific point in time?',
+      'Financial Statements',
+      ['Balance Sheet', 'Income Statement', 'Cash Flow Statement', 'Trial Adjustment Ledger'],
+      'Balance Sheet',
+    ],
+    [
+      'What does Net Working Capital (NWC) measure for short-term business liquidity?',
+      'Working Capital',
+      [
+        'Current Assets minus Current Liabilities',
+        'Total Debt minus Cash Equivalents',
+        'Operating Revenue minus Fixed Assets',
+        'Net Profit plus Depreciation',
+      ],
+      'Current Assets minus Current Liabilities',
+    ],
+    [
+      'In capital budgeting, a project with a positive Net Present Value (NPV > 0) at the company’s hurdle rate indicates that:',
+      'Capital Budgeting',
+      [
+        'Expected cash inflows exceed costs in present value terms',
+        'The project will lose money relative to the discount rate',
+        'Internal Rate of Return (IRR) is below cost of capital',
+        'Payback period equals infinite years',
+      ],
+      'Expected cash inflows exceed costs in present value terms',
+    ],
+    [
+      'Why is EBITDA commonly used when comparing operating performance across companies in different capital structures?',
+      'Valuation & Profitability',
+      [
+        'It isolates core operating cash profitability before interest, tax, and non-cash depreciation differences',
+        'It eliminates all operating expenses from the income statement',
+        'It replaces audited cash flow statements legally',
+        'It excludes customer revenue collections',
+      ],
+      'It isolates core operating cash profitability before interest, tax, and non-cash depreciation differences',
+    ],
+    [
+      'A firm earns INR 12,00,000 in annual revenue with Cost of Goods Sold (COGS) of INR 7,20,000. What is its Gross Profit Margin?',
+      'Financial Ratios',
+      ['30%', '40%', '50%', '60%'],
+      '40%',
+    ],
+    [
+      'Under double-entry accounting rules, how is an increase in Accounts Receivable from a credit sale recorded?',
+      'Accounting Principles',
+      [
+        'As a Debit to Accounts Receivable (Asset) and Credit to Revenue',
+        'As a Credit to Assets and Debit to Expenses',
+        'Only when physical cash arrives next quarter',
+        'Directly subtracted from Retained Earnings',
+      ],
+      'As a Debit to Accounts Receivable (Asset) and Credit to Revenue',
+    ],
+    [
+      'Why does the Quick Ratio (Acid-Test Ratio) exclude inventory from Current Assets when evaluating immediate liquidity?',
+      'Liquidity Analysis',
+      [
+        'Inventory typically takes longer to convert into cash without discounting',
+        'Inventory is classified as a long-term liability',
+        'Quick Ratio ignores cash and bank balances',
+        'Accounting rules forbid valuing raw materials',
+      ],
+      'Inventory typically takes longer to convert into cash without discounting',
+    ],
+    [
+      'According to the Time Value of Money principle, receiving INR 1,00,000 today is worth more than receiving INR 1,00,000 three years from now primarily because:',
+      'Time Value of Money',
+      [
+        'Capital available today can be invested immediately to earn positive returns',
+        'Compound interest always decreases nominal cash over time',
+        'Future cash flows carry zero inflation risk',
+        'Present value increases when discount rates rise',
+      ],
+      'Capital available today can be invested immediately to earn positive returns',
+    ],
+    [
+      'What is the primary financial purpose of maintaining internal audit controls and segregation of duties in accounts payable?',
+      'Audit & Risk Governance',
+      [
+        'Prevent unauthorized disbursements, fraud, and reconciliation errors',
+        'Delay legitimate vendor invoices indefinitely',
+        'Eliminate statutory tax filing requirements',
+        'Combine approval and payment execution in a single user account',
+      ],
+      'Prevent unauthorized disbursements, fraud, and reconciliation errors',
+    ],
+    [
+      'If a SaaS company’s Customer Acquisition Cost (CAC) is INR 6,000 and Customer Lifetime Value (LTV) is INR 24,000, what is its LTV:CAC ratio?',
+      'Unit Economics',
+      ['2:1', '3:1', '4:1', '6:1'],
+      '4:1',
+    ],
+  ];
+
+  return specs.map(([prompt, topic, options, correctAnswer], idx) => ({
+    id: `q-fin-${String(idx + 1).padStart(2, '0')}`,
+    type: 'MCQ',
+    prompt,
+    domain: 'Finance',
+    topic,
+    difficulty: idx % 2 === 0 ? 'Medium' : 'Easy',
+    marks: 2,
+    options,
+    correctAnswer,
+    explanation: `Applied Finance & Financial Analysis assessment item (${topic}).`,
+    createdAt: NOW_ISO,
+  }));
+}
+
 export const COURSE_CORE_20_QUESTIONS = makeCore20Qna();
 export const COURSE_EXTENDED_10_QUESTIONS = makeExtended10NonItQna();
+export const COURSE_FINANCE_10_QUESTIONS = makeFinance10Qna();
 export const COURSE_DEFAULT_CODING_PROBLEMS = [CODING_PROBLEM_DEDUP, CODING_PROBLEM_TWO_SUM];
 
 export function buildQuestionIdsForCourse(course: CourseConfig): string[] {
@@ -805,6 +936,9 @@ export function buildQuestionIdsForCourse(course: CourseConfig): string[] {
         ? CODING_PROBLEM_TWO_SUM.id
         : CODING_PROBLEM_DEDUP.id;
     return [...coreIds, codingId];
+  }
+  if (course.id === 'crs-20' || course.name.toLowerCase() === 'finance') {
+    return [...coreIds, ...COURSE_FINANCE_10_QUESTIONS.map((q) => q.id)];
   }
   return [...coreIds, ...COURSE_EXTENDED_10_QUESTIONS.map((q) => q.id)];
 }

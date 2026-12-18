@@ -76,7 +76,7 @@ export const CoursesPage: React.FC = () => {
     <div className="space-y-6">
       <PageHeader
         title="Courses & Assessment Test Rules"
-        subtitle="Manage all 19 official KORLANCE courses and toggle Programming (20 QnA + 1 Compiler) vs MCQ-Only (30 QnA) test modes. All courses score cleanly out of 50 total marks (including 10 Behaviour)."
+        subtitle={`Manage all ${state.courses.length} official KORLANCE courses and toggle Programming (20 QnA + 1 Compiler) vs MCQ-Only (30 QnA) test modes. All courses score cleanly out of 50 total marks (including 10 Behaviour).`}
         breadcrumbs={[{ label: 'Admin' }, { label: 'Courses & Test Rules' }]}
         actions={
           <button
